@@ -1,0 +1,39 @@
+# CMake and IDE output
+/build/
+/build-*/
+/out/
+/.vs/
+/.vscode/
+/CMakeUserPresets.json
+
+# Compiler output
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+
+# Local/runtime dependencies and packaged binaries
+/tools/bin/*
+!/tools/bin/README.md
+
+# Generated navigation data and logs
+*.nav.json
+*.nav-preview.raw.json
+*.nav.summary.json
+*.generation.log
+*.status.log
+*.export.log
+source2viewer-cli.log
+source2viewer-nested-extract.log
+
+# Local scratch files
+*.user
+*.suo
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db

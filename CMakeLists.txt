@@ -1,0 +1,40 @@
+cmake_minimum_required(VERSION 3.24)
+project(HammerNavExporter LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(MSVC)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  add_compile_options(/W4 /permissive- /EHsc /utf-8)
+endif()
+
+add_library(HammerNavExport SHARED
+  src/exporter_dll.cpp
+  src/nav_extract.cpp
+)
+set_target_properties(HammerNavExport PROPERTIES OUTPUT_NAME "HammerNavAutomationV16")
+target_include_directories(HammerNavExport PRIVATE src)
+target_compile_definitions(HammerNavExport PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+
+add_executable(HammerNavInjector
+  src/injector.cpp
+)
+target_compile_definitions(HammerNavInjector PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+
+add_executable(HammerNavUiProbe
+  src/ui_probe.cpp
+)
+target_compile_definitions(HammerNavUiProbe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_link_libraries(HammerNavUiProbe PRIVATE ole32 oleaut32)
+
+add_executable(HammerNavExportTests
+  tests/nav_extract_tests.cpp
+  src/nav_extract.cpp
+)
+target_include_directories(HammerNavExportTests PRIVATE src)
+target_compile_definitions(HammerNavExportTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+
+enable_testing()
+add_test(NAME synthetic_nav_export COMMAND HammerNavExportTests)

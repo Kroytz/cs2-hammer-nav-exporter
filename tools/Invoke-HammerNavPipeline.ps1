@@ -1,0 +1,331 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true, Position = 0)]
+    [string]$VMapPath,
+    [string]$OutputDirectory,
+    [string]$Cs2Root = 'D:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive',
+    [ValidatePattern('^[A-Za-z0-9_-]+$')]
+    [string]$AddonName = 'navgen_probe',
+    [string[]]$DependencyDirectory,
+    [ValidateRange(30, 3600)]
+    [int]$ReadyTimeoutSeconds = 300,
+    [ValidateRange(1, 60)]
+    [int]$PollSeconds = 2,
+    [ValidateRange(0, 120)]
+    [int]$ReadyGraceSeconds = 20,
+    [ValidateRange(1, 10)]
+    [int]$GenerationAttempts = 3,
+    [switch]$KeepHammerOpen,
+    [bool]$ForceClose = $true,
+    [switch]$AllowUnverifiedBuild,
+    [switch]$AllowInjection,
+    [switch]$PlanOnly
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$ExpectedHammerSha256 = '58AAA74D4F435BB6D377BE357E6FC5DBCBEB1F36535B8DA2D73EA3C3115BCFF9'
+$ExpectedNavSystemSha256 = 'A2D67F23FB2A4606E81F7B0720717DED0E2E8694F6EF14B5E94D4E6C87B2F586'
+
+function Resolve-FullPath {
+    param([Parameter(Mandatory = $true)][string]$Path, [switch]$MustExist)
+    $expanded = [Environment]::ExpandEnvironmentVariables($Path)
+    if ($MustExist) { return (Resolve-Path -LiteralPath $expanded).Path }
+    return [IO.Path]::GetFullPath($expanded)
+}
+
+function Invoke-Injector {
+    param([Parameter(Mandatory = $true)][string[]]$Arguments)
+    & $script:InjectorPath @Arguments 2>&1 | ForEach-Object { Write-Host $_ }
+    return $LASTEXITCODE
+}
+
+function Wait-HammerReady {
+    param([Parameter(Mandatory = $true)][Diagnostics.Process]$Process)
+    $deadline = [DateTime]::UtcNow.AddSeconds($ReadyTimeoutSeconds)
+    $stableSince = $null
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $current = Get-Process -Id $Process.Id -ErrorAction SilentlyContinue
+        if ($null -eq $current) { throw "Hammer process $($Process.Id) exited while loading." }
+        $moduleNames = @()
+        try { $moduleNames = @($current.Modules | ForEach-Object ModuleName) } catch { $moduleNames = @() }
+        $modulesReady = $moduleNames -contains 'hammer.dll' -and
+            $moduleNames -contains 'navsystem.dll' -and
+            $moduleNames -contains 'Qt5Widgets.dll'
+        if ($current.Responding -and $modulesReady) {
+            if ($null -eq $stableSince) {
+                $stableSince = [DateTime]::UtcNow
+                Write-Host "Hammer modules loaded; allowing $ReadyGraceSeconds seconds for the map UI."
+            }
+            if (([DateTime]::UtcNow - $stableSince).TotalSeconds -ge $ReadyGraceSeconds) { return }
+        } else {
+            $stableSince = $null
+        }
+        Start-Sleep -Seconds $PollSeconds
+    }
+    throw "Hammer did not become ready within $ReadyTimeoutSeconds seconds."
+}
+
+function Close-HammerProcess {
+    param([Diagnostics.Process]$Process)
+    if ($null -eq $Process) { return }
+    $current = Get-Process -Id $Process.Id -ErrorAction SilentlyContinue
+    if ($null -eq $current) { return }
+    [void]$current.CloseMainWindow()
+    [void]$current.WaitForExit(15000)
+    $current = Get-Process -Id $Process.Id -ErrorAction SilentlyContinue
+    if ($null -ne $current -and $ForceClose) {
+        Stop-Process -Id $Process.Id -Force
+        [void]$current.WaitForExit(10000)
+    }
+}
+
+function Validate-NavJson {
+    param([Parameter(Mandatory = $true)][string]$JsonPath,
+          [Parameter(Mandatory = $true)][int]$ExpectedAreas)
+    $document = Get-Content -LiteralPath $JsonPath -Raw | ConvertFrom-Json
+    $areas = @($document.areas)
+    $idSet = [Collections.Generic.HashSet[int]]::new()
+    $adjacency = @{}
+    foreach ($area in $areas) {
+        $id = [int]$area.id
+        [void]$idSet.Add($id)
+        $adjacency[$id] = [Collections.Generic.List[int]]::new()
+    }
+    $edgeSet = [Collections.Generic.HashSet[string]]::new()
+    $directedConnections = 0
+    $invalidTargets = 0
+    $nonFiniteCoordinates = 0
+    $vertexCount = 0
+    foreach ($area in $areas) {
+        $from = [int]$area.id
+        foreach ($vertex in @($area.vertices)) {
+            $vertexCount++
+            foreach ($coordinate in @($vertex)) {
+                $number = [double]$coordinate
+                if ([double]::IsNaN($number) -or [double]::IsInfinity($number)) { $nonFiniteCoordinates++ }
+            }
+        }
+        foreach ($connection in @($area.connections)) {
+            $directedConnections++
+            $to = [int]$connection.to
+            [void]$edgeSet.Add("$from>$to")
+            if ($idSet.Contains($to)) { $adjacency[$from].Add($to) } else { $invalidTargets++ }
+        }
+    }
+    $missingReverse = 0
+    foreach ($edge in $edgeSet) {
+        $parts = $edge.Split('>')
+        if (-not $edgeSet.Contains("$($parts[1])>$($parts[0])")) { $missingReverse++ }
+    }
+    $seen = [Collections.Generic.HashSet[int]]::new()
+    $components = 0
+    foreach ($id in $idSet) {
+        if (-not $seen.Add($id)) { continue }
+        $components++
+        $queue = [Collections.Generic.Queue[int]]::new()
+        $queue.Enqueue($id)
+        while ($queue.Count -gt 0) {
+            $current = $queue.Dequeue()
+            foreach ($next in $adjacency[$current]) { if ($seen.Add($next)) { $queue.Enqueue($next) } }
+        }
+    }
+    $isolated = @($areas | Where-Object { @($_.connections).Count -eq 0 }).Count
+    if ($areas.Count -ne $ExpectedAreas -or $idSet.Count -ne $ExpectedAreas) {
+        throw "Area validation failed: expected $ExpectedAreas, got $($areas.Count) areas and $($idSet.Count) unique IDs."
+    }
+    if ($invalidTargets -ne 0 -or $missingReverse -ne 0 -or $nonFiniteCoordinates -ne 0) {
+        throw "Nav validation failed: invalidTargets=$invalidTargets missingReverse=$missingReverse nonFinite=$nonFiniteCoordinates."
+    }
+    return [ordered]@{
+        areas = $areas.Count
+        unique_ids = $idSet.Count
+        vertices = $vertexCount
+        directed_connections = $directedConnections
+        connected_components = $components
+        isolated_areas = $isolated
+        invalid_targets = $invalidTargets
+        missing_reverse_connections = $missingReverse
+        non_finite_coordinates = $nonFiniteCoordinates
+    }
+}
+
+$VMapPath = Resolve-FullPath -Path $VMapPath -MustExist
+if ([IO.Path]::GetExtension($VMapPath) -ine '.vmap') { throw "Input must be a .vmap file: $VMapPath" }
+$Cs2Root = Resolve-FullPath -Path $Cs2Root -MustExist
+$script:ProjectRoot = Resolve-FullPath -Path (Join-Path $PSScriptRoot '..') -MustExist
+$BundledBin = Join-Path $PSScriptRoot 'bin'
+$binaryDirectories = @(
+    $BundledBin,
+    (Join-Path $ProjectRoot 'build\Release'),
+    (Join-Path $ProjectRoot 'build'),
+    (Join-Path $ProjectRoot 'out\build\Release'),
+    (Join-Path $ProjectRoot 'build-ninja')
+)
+$script:InjectorPath = $null
+$AutomationDll = $null
+foreach ($binaryDirectory in $binaryDirectories) {
+    $candidateInjector = Join-Path $binaryDirectory 'HammerNavInjector.exe'
+    $candidateAutomationDll = Join-Path $binaryDirectory 'HammerNavAutomationV16.dll'
+    if ((Test-Path -LiteralPath $candidateInjector -PathType Leaf) -and
+        (Test-Path -LiteralPath $candidateAutomationDll -PathType Leaf)) {
+        $script:InjectorPath = $candidateInjector
+        $AutomationDll = $candidateAutomationDll
+        break
+    }
+}
+if ($null -eq $script:InjectorPath) {
+    throw "HammerNavInjector.exe and HammerNavAutomationV16.dll were not found together. Build the project in .\build or place release binaries in tools\bin."
+}
+$RepairScript = Join-Path $PSScriptRoot 'Repair-HammerNavJson.ps1'
+$Cs2Exe = Join-Path $Cs2Root 'game\bin\win64\cs2.exe'
+$HammerDll = Join-Path $Cs2Root 'game\bin\win64\tools\hammer.dll'
+$NavSystemDll = Join-Path $Cs2Root 'game\bin\win64\navsystem.dll'
+foreach ($required in @($InjectorPath, $AutomationDll, $RepairScript, $Cs2Exe, $HammerDll, $NavSystemDll)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Required file is missing: $required" }
+}
+
+$MapFileName = [IO.Path]::GetFileName($VMapPath)
+$MapBaseName = [IO.Path]::GetFileNameWithoutExtension($VMapPath)
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $OutputDirectory = Join-Path ([IO.Path]::GetDirectoryName($VMapPath)) 'nav-output'
+}
+$OutputDirectory = Resolve-FullPath -Path $OutputDirectory
+$ContentAddonRoot = Join-Path $Cs2Root "content\csgo_addons\$AddonName"
+$GameAddonRoot = Join-Path $Cs2Root "game\csgo_addons\$AddonName"
+$TargetMapsRoot = Join-Path $ContentAddonRoot 'maps'
+$TargetVMap = Join-Path $TargetMapsRoot $MapFileName
+$AssetPath = "maps/$MapFileName"
+$RawJson = Join-Path $OutputDirectory "$MapBaseName.nav-preview.raw.json"
+$UsableJson = Join-Path $OutputDirectory "$MapBaseName.nav.json"
+$SummaryJson = Join-Path $OutputDirectory "$MapBaseName.nav.summary.json"
+$GenerationLog = Join-Path $OutputDirectory "$MapBaseName.generation.log"
+$StatusLog = Join-Path $OutputDirectory "$MapBaseName.status.log"
+$ExportLog = Join-Path $OutputDirectory "$MapBaseName.export.log"
+
+$autoDependencies = [Collections.Generic.List[string]]::new()
+if ($null -ne $DependencyDirectory -and $DependencyDirectory.Count -gt 0) {
+    foreach ($dependency in $DependencyDirectory) { $autoDependencies.Add((Resolve-FullPath $dependency -MustExist)) }
+} else {
+    $sourceDirectory = [IO.Path]::GetDirectoryName($VMapPath)
+    $familyName = $MapBaseName -replace '_d$', ''
+    foreach ($candidate in @((Join-Path $sourceDirectory "maps\$familyName"), (Join-Path $sourceDirectory $familyName))) {
+        if (Test-Path -LiteralPath $candidate -PathType Container) {
+            $autoDependencies.Add((Resolve-FullPath $candidate -MustExist))
+        }
+    }
+}
+
+$HammerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $HammerDll).Hash
+$NavSystemHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $NavSystemDll).Hash
+$plan = [ordered]@{
+    input_vmap = $VMapPath
+    input_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $VMapPath).Hash
+    addon = $AddonName
+    target_vmap = $TargetVMap
+    dependencies = @($autoDependencies)
+    output_json = $UsableJson
+    hammer_sha256 = $HammerHash
+    navsystem_sha256 = $NavSystemHash
+}
+if ($PlanOnly) { [pscustomobject]$plan | Format-List; return }
+if (-not $AllowInjection) {
+    throw 'Pass -AllowInjection to acknowledge that the pipeline injects the version-matched automation DLL into Hammer.'
+}
+if (-not $AllowUnverifiedBuild -and
+    ($HammerHash -ne $ExpectedHammerSha256 -or $NavSystemHash -ne $ExpectedNavSystemSha256)) {
+    throw "CS2 binary hashes do not match the verified build. Re-analyze offsets or explicitly pass -AllowUnverifiedBuild. hammer=$HammerHash navsystem=$NavSystemHash"
+}
+$existingCs2 = @(Get-Process -Name cs2 -ErrorAction SilentlyContinue)
+if ($existingCs2.Count -gt 0) {
+    $ids = ($existingCs2 | ForEach-Object Id) -join ', '
+    throw "Refusing to start while another cs2.exe exists (PID: $ids). Close it first."
+}
+
+$HammerProcess = $null
+$Succeeded = $false
+try {
+    [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
+    [IO.Directory]::CreateDirectory($TargetMapsRoot) | Out-Null
+    [IO.Directory]::CreateDirectory($GameAddonRoot) | Out-Null
+    $AddonInfo = Join-Path $GameAddonRoot 'addoninfo.txt'
+    if (-not (Test-Path -LiteralPath $AddonInfo)) {
+        $addonText = '"AddonInfo"' + [Environment]::NewLine + '{' + [Environment]::NewLine +
+            "`t`"IsTemplate`"`t`"1`"" + [Environment]::NewLine +
+            "`t`"IsPlayable`"`t`"0`"" + [Environment]::NewLine + '}' + [Environment]::NewLine
+        [IO.File]::WriteAllText($AddonInfo, $addonText, [Text.UTF8Encoding]::new($false))
+    }
+    foreach ($dependency in $autoDependencies) {
+        Write-Host "Copying dependency directory: $dependency"
+        Copy-Item -LiteralPath $dependency -Destination $TargetMapsRoot -Recurse -Force
+    }
+    Copy-Item -LiteralPath $VMapPath -Destination $TargetVMap -Force
+    Write-Host "Staged VMap: $TargetVMap"
+    foreach ($logPath in @($GenerationLog, $StatusLog, $ExportLog)) {
+        [IO.File]::WriteAllText($logPath, '', [Text.UTF8Encoding]::new($false))
+    }
+    $HammerProcess = Start-Process -FilePath $Cs2Exe -ArgumentList @(
+        '-tools', '-tool', 'hammer', '-addon', $AddonName, '-asset', $AssetPath
+    ) -PassThru
+    Write-Host "Started Hammer PID $($HammerProcess.Id)."
+    Wait-HammerReady -Process $HammerProcess
+
+    $generated = $false
+    for ($attempt = 1; $attempt -le $GenerationAttempts; $attempt++) {
+        [IO.File]::WriteAllText($GenerationLog, '', [Text.UTF8Encoding]::new($false))
+        Write-Host "Generation attempt $attempt/$GenerationAttempts..."
+        $exitCode = Invoke-Injector @('--inject', '--allow-injection', '--generate-only',
+            '--pid', "$($HammerProcess.Id)", '--dll', $AutomationDll, '--log', $GenerationLog)
+        if ($exitCode -eq 0) { $generated = $true; break }
+        if ($attempt -lt $GenerationAttempts) {
+            Write-Warning "Generation attempt returned $exitCode; retrying after 10 seconds."
+            Start-Sleep -Seconds 10
+        }
+    }
+    if (-not $generated) { throw "Generation failed after $GenerationAttempts attempts. See $GenerationLog" }
+
+    $statusExit = Invoke-Injector @('--inject', '--allow-injection', '--probe-status',
+        '--pid', "$($HammerProcess.Id)", '--dll', $AutomationDll, '--log', $StatusLog)
+    if ($statusExit -ne 0) { throw "Status probe failed with exit code $statusExit. See $StatusLog" }
+    $statusText = Get-Content -LiteralPath $StatusLog -Raw
+    $matches = [regex]::Matches($statusText, 'Generation complete\.\s+(\d+)\s+areas\.')
+    if ($matches.Count -eq 0) { throw "Could not read a completed area count. See $StatusLog" }
+    $AreaCount = [int]$matches[$matches.Count - 1].Groups[1].Value
+    if ($AreaCount -le 0) { throw "Hammer generated $AreaCount areas; refusing to export an empty preview." }
+    Write-Host "Hammer generated $AreaCount areas."
+
+    $exportExit = Invoke-Injector @('--inject', '--allow-injection', '--pid', "$($HammerProcess.Id)",
+        '--dll', $AutomationDll, '--out', $RawJson, '--log', $ExportLog,
+        '--expected-areas', "$AreaCount")
+    if ($exportExit -ne 0) { throw "Export failed with exit code $exportExit. See $ExportLog" }
+    & $RepairScript -InputPath $RawJson -OutputPath $UsableJson | Out-Host
+    $validation = Validate-NavJson -JsonPath $UsableJson -ExpectedAreas $AreaCount
+    $summary = [ordered]@{
+        format = 'hammer-nav-pipeline-summary-v1'
+        generated_at = [DateTime]::UtcNow.ToString('o')
+        input_vmap = $VMapPath
+        input_sha256 = $plan.input_sha256
+        addon = $AddonName
+        hammer_sha256 = $HammerHash
+        navsystem_sha256 = $NavSystemHash
+        raw_json = $RawJson
+        usable_json = $UsableJson
+        usable_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $UsableJson).Hash
+        validation = $validation
+    }
+    $summaryText = $summary | ConvertTo-Json -Depth 6
+    [IO.File]::WriteAllText($SummaryJson, $summaryText + [Environment]::NewLine,
+        [Text.UTF8Encoding]::new($false))
+    $Succeeded = $true
+    Write-Host ''
+    Write-Host 'Hammer Nav pipeline completed successfully.' -ForegroundColor Green
+    Write-Host "Usable JSON: $UsableJson"
+    Write-Host "Summary:     $SummaryJson"
+    [pscustomobject]$validation | Format-List
+} finally {
+    if (-not $KeepHammerOpen) { Close-HammerProcess -Process $HammerProcess }
+    if (-not $Succeeded) {
+        Write-Warning 'Pipeline did not complete. Review the generation/status/export logs in the output directory.'
+    }
+}
