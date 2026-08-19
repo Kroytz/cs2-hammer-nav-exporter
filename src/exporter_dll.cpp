@@ -666,6 +666,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavGenerateStart(void* param
     GenerateRequest request{};
     if (!CopyGenerateRequest(parameter, request) || request.size != sizeof(GenerateRequest) ||
         request.version != kProtocolVersion || request.logPath[0] == L'\0' ||
+        request.action > 3 || (request.options & ~kGenerateKeepAllIslands) != 0 ||
         request.layout.size != sizeof(RuntimeLayout) ||
         request.layout.version != kRuntimeLayoutVersion) {
         return static_cast<DWORD>(GenerateResult::InvalidRequest);
@@ -687,11 +688,12 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavGenerateStart(void* param
     const auto navSystemBase = reinterpret_cast<std::uintptr_t>(navSystem);
     bool* islandRemoval = nullptr;
     bool* islandRemovalAllHulls = nullptr;
-    const bool probeActionsOnly = request.reserved0 == 1;
-    const bool openNavigationOnly = request.reserved0 == 2;
-    const bool probeStatusOnly = request.reserved0 == 3;
+    const bool probeActionsOnly = request.action == 1;
+    const bool openNavigationOnly = request.action == 2;
+    const bool probeStatusOnly = request.action == 3;
     const bool uiOnly = probeActionsOnly || probeStatusOnly || openNavigationOnly;
-    const bool conVarsResolved = !uiOnly &&
+    const bool keepAllIslands = (request.options & kGenerateKeepAllIslands) != 0;
+    const bool conVarsResolved = !uiOnly && keepAllIslands &&
         ResolveConVarByte(navSystemBase, request.layout.hammer.islandRemovalRegistrarRva,
                           request.layout.hammer.conVarValueOffset, islandRemoval) &&
         ResolveConVarByte(navSystemBase,
@@ -702,9 +704,14 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavGenerateStart(void* param
         reinterpret_cast<std::uintptr_t>(islandRemoval)));
     AppendLog(request.logPath, PointerText("island_removal_all_hulls_storage",
         reinterpret_cast<std::uintptr_t>(islandRemovalAllHulls)));
-    if (!conVarsResolved && !uiOnly) {
+    if (keepAllIslands && !conVarsResolved && !uiOnly) {
         AppendLog(request.logPath,
-            "seedless ConVar override unavailable; continuing with a button-only automation test");
+            "keep-all-islands was requested but the island-removal ConVars could not be resolved");
+        return static_cast<DWORD>(GenerateResult::ConVarStorageNotFound);
+    }
+    if (!keepAllIslands && !uiOnly) {
+        AppendLog(request.logPath,
+            "leaving island-removal ConVars unchanged; staged walkable seeds select reachable islands");
     }
 
     WindowCandidate candidate{};
@@ -724,7 +731,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavGenerateStart(void* param
         *islandRemoval = false;
         *islandRemovalAllHulls = false;
         AppendLog(request.logPath,
-            "temporarily set nav_gen_island_removal=0 and nav_gen_island_removal_all_hulls=0");
+            "keep-all-islands: temporarily set nav_gen_island_removal=0 and nav_gen_island_removal_all_hulls=0");
     }
 
     HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);

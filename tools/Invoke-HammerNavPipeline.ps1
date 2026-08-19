@@ -8,6 +8,9 @@ param(
     [ValidatePattern('^[A-Za-z0-9_-]+$')]
     [string]$AddonName = 'navgen_probe',
     [string[]]$DependencyDirectory,
+    [string[]]$WalkableSeed = @(),
+    [switch]$NoAutoWalkableSeeds,
+    [switch]$KeepAllIslands,
     [ValidateRange(30, 3600)]
     [int]$ReadyTimeoutSeconds = 300,
     [ValidateRange(1, 60)]
@@ -198,6 +201,9 @@ if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
     $ConfigPath = Join-Path $ProjectRoot 'config\cs2-build.ini'
 }
 $script:ConfigPath = Resolve-FullPath -Path $ConfigPath -MustExist
+if ($KeepAllIslands -and $WalkableSeed.Count -gt 0) {
+    throw '-KeepAllIslands cannot be combined with -WalkableSeed.'
+}
 $runtimeProfile = Read-IniFile -Path $script:ConfigPath
 foreach ($requiredKey in @('profile_name', 'hammer_sha256', 'navsystem_sha256', 'resourcecompiler_sha256')) {
     if (-not $runtimeProfile.Build.ContainsKey($requiredKey) -or
@@ -232,12 +238,14 @@ if ($null -eq $script:InjectorPath) {
     throw "HammerNavInjector.exe and HammerNavAutomationV16.dll were not found together. Build the project in .\build or place release binaries in tools\bin."
 }
 $RepairScript = Join-Path $PSScriptRoot 'Repair-HammerNavJson.ps1'
+$SeedStagingScript = Join-Path $PSScriptRoot 'Stage-WalkableSeeds.ps1'
 $Cs2Exe = Join-Path $Cs2Root 'game\bin\win64\cs2.exe'
+$DmxConvertExe = Join-Path $Cs2Root 'game\bin\win64\dmxconvert.exe'
 $HammerDll = Join-Path $Cs2Root 'game\bin\win64\tools\hammer.dll'
 $NavSystemDll = Join-Path $Cs2Root 'game\bin\win64\navsystem.dll'
 $ResourceCompilerDll = Join-Path $Cs2Root 'game\bin\win64\resourcecompiler.dll'
-foreach ($required in @($InjectorPath, $AutomationDll, $RepairScript, $Cs2Exe, $HammerDll,
-        $NavSystemDll, $ResourceCompilerDll)) {
+foreach ($required in @($InjectorPath, $AutomationDll, $RepairScript, $SeedStagingScript,
+        $Cs2Exe, $DmxConvertExe, $HammerDll, $NavSystemDll, $ResourceCompilerDll)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Required file is missing: $required" }
 }
 
@@ -282,6 +290,10 @@ $plan = [ordered]@{
     addon = $AddonName
     target_vmap = $TargetVMap
     dependencies = @($autoDependencies)
+    seed_policy = if ($KeepAllIslands) { 'keep_all_islands' }
+        elseif ($NoAutoWalkableSeeds) { 'existing_or_explicit' }
+        else { 'existing_or_player_spawns_plus_explicit' }
+    requested_walkable_seeds = @($WalkableSeed)
     output_nav = $OfficialNav
     export_json = [bool]$ExportJson
     output_json = if ($ExportJson) { $UsableJson } else { $null }
@@ -325,6 +337,29 @@ try {
     }
     Copy-Item -LiteralPath $VMapPath -Destination $TargetVMap -Force
     Write-Host "Staged VMap: $TargetVMap"
+    if ($KeepAllIslands) {
+        $seedInfo = [pscustomobject]@{
+            policy = 'keep_all_islands'
+            converted_from_binary = $false
+            existing_seed_count = 0
+            player_spawn_count = 0
+            auto_seed_count = 0
+            explicit_seed_count = 0
+            added_seed_count = 0
+            total_seed_count = 0
+            added_origins = @()
+        }
+        Write-Warning 'KeepAllIslands is enabled; disconnected walkable islands will not be pruned.'
+    } else {
+        $seedArguments = @{
+            VMapPath = $TargetVMap
+            DmxConvertPath = $DmxConvertExe
+            WalkableSeed = @($WalkableSeed)
+        }
+        if ($NoAutoWalkableSeeds) { $seedArguments.NoAutoWalkableSeeds = $true }
+        $seedInfo = & $SeedStagingScript @seedArguments
+        Write-Host "Walkable seeds: existing=$($seedInfo.existing_seed_count) auto=$($seedInfo.auto_seed_count) explicit=$($seedInfo.explicit_seed_count) total=$($seedInfo.total_seed_count)"
+    }
     foreach ($logPath in @($GenerationLog, $StatusLog, $ExportLog)) {
         [IO.File]::WriteAllText($logPath, '', [Text.UTF8Encoding]::new($false))
     }
@@ -338,9 +373,11 @@ try {
     for ($attempt = 1; $attempt -le $GenerationAttempts; $attempt++) {
         [IO.File]::WriteAllText($GenerationLog, '', [Text.UTF8Encoding]::new($false))
         Write-Host "Generation attempt $attempt/$GenerationAttempts..."
-        $exitCode = Invoke-Injector @('--inject', '--allow-injection', '--generate-only',
+        $generationArguments = @('--inject', '--allow-injection', '--generate-only',
             '--pid', "$($HammerProcess.Id)", '--dll', $AutomationDll,
             '--config', $script:ConfigPath, '--log', $GenerationLog)
+        if ($KeepAllIslands) { $generationArguments += '--keep-all-islands' }
+        $exitCode = Invoke-Injector -Arguments $generationArguments
         if ($exitCode -eq 0) { $generated = $true; break }
         if ($attempt -lt $GenerationAttempts) {
             Write-Warning "Generation attempt returned $exitCode; retrying after 10 seconds."
@@ -378,6 +415,8 @@ try {
         input_vmap = $VMapPath
         input_sha256 = $plan.input_sha256
         addon = $AddonName
+        seed_policy = $plan.seed_policy
+        walkable_seeds = $seedInfo
         runtime_profile = $runtimeProfile.Build.profile_name
         runtime_config = $script:ConfigPath
         hammer_sha256 = $HammerHash

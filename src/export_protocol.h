@@ -7,9 +7,10 @@
 
 namespace hammer_nav {
 
-inline constexpr std::uint32_t kProtocolVersion = 3;
+inline constexpr std::uint32_t kProtocolVersion = 4;
 inline constexpr std::size_t kPathCapacity = 1024;
 inline constexpr std::uint32_t kExportJson = 1U;
+inline constexpr std::uint32_t kGenerateKeepAllIslands = 1U;
 
 struct ExportRequest {
     std::uint32_t size = sizeof(ExportRequest);
@@ -25,8 +26,8 @@ struct ExportRequest {
 struct GenerateRequest {
     std::uint32_t size = sizeof(GenerateRequest);
     std::uint32_t version = kProtocolVersion;
-    std::uint32_t reserved0 = 0; // 1 = controls; 2 = Navigation; 3 = visible labels.
-    std::uint32_t reserved1 = 0;
+    std::uint32_t action = 0; // 1 = controls; 2 = Navigation; 3 = visible labels.
+    std::uint32_t options = 0;
     RuntimeLayout layout{};
     wchar_t logPath[kPathCapacity]{};
 };

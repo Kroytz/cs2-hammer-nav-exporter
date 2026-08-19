@@ -28,9 +28,10 @@ The current runtime profile is stored in `config\cs2-build.ini` and verified for
 | `navsystem.dll` | `A2D67F23FB2A4606E81F7B0720717DED0E2E8694F6EF14B5E94D4E6C87B2F586` |
 | `resourcecompiler.dll` | `E253C438DD623651F8F0634DC65267E978388D25E8CF6379292D0A9B89A6F590` |
 
-Validated cases include a seedless 129-area test map, a 1,086-area map, and
-two-stage extraction of the Workshop package for `ze_ffxii_westersand_v8`. The
-129-area output was independently parsed as NAV version 36 by Source 2 Viewer.
+Validated cases include a seedless 129-area test map, automatic spawn seeding on
+`zm_72jie_d` (717 retained areas versus 1,086 with the old keep-all fallback),
+and two-stage extraction of the Workshop package for `ze_ffxii_westersand_v8`.
+The outputs were independently parsed as NAV version 36 by Source 2 Viewer.
 
 ## Requirements
 
@@ -105,6 +106,22 @@ without writing, launching Hammer, or injecting. Use `-ExtractOnly` with the VPK
 wrapper to stop after VMap recovery. Add `-ExportJson` to either pipeline when
 the optional repaired JSON representation is also needed.
 
+By default the pipeline preserves Hammer's island-removal settings and stages
+temporary `point_nav_walkable` entities at every unique T/CT player spawn when
+the map has no existing walkable seed. The source VMap is never modified. Add
+one or more explicit seeds for teleport-separated stages:
+
+```powershell
+pwsh .\tools\Invoke-HammerNavPipeline.ps1 `
+  -VMapPath "E:\maps\ze_example_d.vmap" `
+  -WalkableSeed "1024 -512 64","8192 2048 128" `
+  -AllowInjection
+```
+
+Use `-NoAutoWalkableSeeds` to rely only on existing and explicitly supplied
+seeds. `-KeepAllIslands` restores the old seedless behavior and deliberately
+disables island removal; it cannot be combined with `-WalkableSeed`.
+
 ## VPK workflow
 
 The VPK wrapper:
@@ -117,7 +134,9 @@ The VPK wrapper:
    multiple worker threads.
 5. Normalizes VRF's flat output into Hammer's expected
    `maps/<map>/worldnodes` and `maps/<map>/_vrf/physics_surfaces` layout.
-6. Hands the normalized VMap to the Hammer pipeline.
+6. Converts a Binary DMX staged VMap to KeyValues2 when temporary walkable seeds
+   must be inserted.
+7. Hands the seeded staged VMap to the Hammer pipeline.
 
 Pass `-MapPattern "ze_example*"` when an archive contains multiple candidates.
 `-FullVpkDecompile` processes the entire selected package and may consume much
@@ -148,9 +167,9 @@ for invalid targets, non-finite coordinates, isolated areas, and connected
 components. This JSON is intentionally unofficial and stock CS2 does not load it
 directly; it also does not preserve every official `.nav` feature.
 
-With no walkable seed, the automation temporarily disables island removal so all
-walkable islands remain in the preview. Consumers should filter components using
-spawn reachability, area, or map-specific bounds.
+Walkable seeds select geometry reachable by ground movement. On maps whose
+playable stages are connected only by teleports, provide at least one explicit
+seed per stage; spawn-derived seeds alone may not cover every destination.
 
 ## Project layout
 
@@ -174,6 +193,9 @@ s2v-cli/    Automatically downloaded VRF CLI installation (not committed)
 - **Missing material warnings:** legacy/custom material references may be absent
   even when geometry recovery succeeds. Review Hammer rendering and collision
   before trusting the result.
+- **No walkable seed candidates:** pass one or more `-WalkableSeed "x y z"`
+  values. Use `-KeepAllIslands` only when retaining disconnected geometry is
+  intentional.
 - **Antivirus warning:** remote-thread DLL loading is injector behavior and may be
   flagged. Build from source and review `src/injector.cpp` before use.
 

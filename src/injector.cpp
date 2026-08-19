@@ -77,7 +77,7 @@ void PrintUsage() {
         << L"    --out <nav path> [--json <optional json path>] [--log <log path>]\n"
         << L"    --expected-areas <count>\n"
         << L"  HammerNavInjector --inject --allow-injection --generate-only --pid <pid>\n"
-        << L"    --dll <path> --config <ini> --log <log path>\n"
+        << L"    --dll <path> --config <ini> --log <log path> [--keep-all-islands]\n"
         << L"  HammerNavInjector --inject --allow-injection --probe-actions --pid <pid>\n"
         << L"    --dll <path> --config <ini> --log <log path>\n"
         << L"  HammerNavInjector --inject --allow-injection --probe-status --pid <pid>\n"
@@ -95,6 +95,7 @@ int wmain(int argc, wchar_t** argv) {
     bool probeActions = false;
     bool probeStatus = false;
     bool openNavigation = false;
+    bool keepAllIslands = false;
     DWORD processId = 0;
     std::uint32_t expectedAreas = 0;
     std::filesystem::path dllPath;
@@ -118,6 +119,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (argument == L"--probe-actions") { generateOnly = true; probeActions = true; }
         else if (argument == L"--probe-status") { generateOnly = true; probeStatus = true; }
         else if (argument == L"--open-navigation") { generateOnly = true; openNavigation = true; }
+        else if (argument == L"--keep-all-islands") keepAllIslands = true;
         else if (argument == L"--pid") processId = std::stoul(requireValue(L"--pid"));
         else if (argument == L"--dll") dllPath = requireValue(L"--dll");
         else if (argument == L"--config") configPath = requireValue(L"--config");
@@ -139,6 +141,10 @@ int wmain(int argc, wchar_t** argv) {
             std::wcerr << L"--expected-areas must be a non-zero count shown by Nav Preview.\n";
         }
         PrintUsage();
+        return 2;
+    }
+    if (keepAllIslands && (!generateOnly || probeActions || probeStatus || openNavigation)) {
+        std::wcerr << L"--keep-all-islands is valid only with --generate-only.\n";
         return 2;
     }
 
@@ -213,7 +219,8 @@ int wmain(int argc, wchar_t** argv) {
     std::vector<std::byte> requestBytes;
     if (generateOnly) {
         hammer_nav::GenerateRequest request{};
-        request.reserved0 = probeActions ? 1U : (openNavigation ? 2U : (probeStatus ? 3U : 0U));
+        request.action = probeActions ? 1U : (openNavigation ? 2U : (probeStatus ? 3U : 0U));
+        if (keepAllIslands) request.options |= hammer_nav::kGenerateKeepAllIslands;
         request.layout = runtimeLayout;
         wcsncpy_s(request.logPath, logPath.c_str(), _TRUNCATE);
         const auto* begin = reinterpret_cast<const std::byte*>(&request);

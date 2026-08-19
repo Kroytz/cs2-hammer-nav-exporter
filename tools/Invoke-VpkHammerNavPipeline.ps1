@@ -11,6 +11,9 @@ param(
     [string]$ConfigPath,
     [ValidatePattern('^[A-Za-z0-9_-]+$')]
     [string]$AddonName = 'navgen_probe',
+    [string[]]$WalkableSeed = @(),
+    [switch]$NoAutoWalkableSeeds,
+    [switch]$KeepAllIslands,
     [ValidateRange(1, 256)]
     [int]$Threads = [Environment]::ProcessorCount,
     [switch]$FullVpkDecompile,
@@ -26,6 +29,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($KeepAllIslands -and $WalkableSeed.Count -gt 0) {
+    throw '-KeepAllIslands cannot be combined with -WalkableSeed.'
+}
 
 function Resolve-FullPath {
     param([Parameter(Mandatory = $true)][string]$Path, [switch]$MustExist)
@@ -282,6 +288,10 @@ if ($PlanOnly) {
         full_vpk_decompile = [bool]$FullVpkDecompile
         extract_only = [bool]$ExtractOnly
         export_json = [bool]$ExportJson
+        seed_policy = if ($KeepAllIslands) { 'keep_all_islands' }
+            elseif ($NoAutoWalkableSeeds) { 'existing_or_explicit' }
+            else { 'existing_or_player_spawns_plus_explicit' }
+        requested_walkable_seeds = @($WalkableSeed)
         threads = $Threads
         output_directory = $OutputDirectory
         supports_nested_vpk = $true
@@ -401,10 +411,13 @@ $pipelineArguments = @{
     Cs2Root = $Cs2Root
     AddonName = $AddonName
     ForceClose = $ForceClose
+    WalkableSeed = @($WalkableSeed)
     AllowInjection = $true
 }
 $pipelineArguments.ConfigPath = $ConfigPath
 if ($ExportJson) { $pipelineArguments.ExportJson = $true }
+if ($NoAutoWalkableSeeds) { $pipelineArguments.NoAutoWalkableSeeds = $true }
+if ($KeepAllIslands) { $pipelineArguments.KeepAllIslands = $true }
 if ($KeepHammerOpen) { $pipelineArguments.KeepHammerOpen = $true }
 if ($AllowUnverifiedBuild) { $pipelineArguments.AllowUnverifiedBuild = $true }
 & $VMapPipeline @pipelineArguments

@@ -52,3 +52,10 @@ target_include_directories(HammerNavConfigTests PRIVATE src)
 target_compile_definitions(HammerNavConfigTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 add_test(NAME runtime_config_load COMMAND HammerNavConfigTests
   "${CMAKE_CURRENT_SOURCE_DIR}/config/cs2-build.ini")
+
+find_program(PWSH_EXECUTABLE NAMES pwsh)
+if(PWSH_EXECUTABLE)
+  add_test(NAME walkable_seed_staging COMMAND "${PWSH_EXECUTABLE}" -NoProfile
+    -ExecutionPolicy Bypass -File
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/walkable_seed_staging_tests.ps1")
+endif()

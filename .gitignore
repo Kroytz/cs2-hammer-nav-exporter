@@ -22,6 +22,7 @@
 /s2v-cli/
 
 # Generated navigation data and logs
+/nav-output/
 *.nav.json
 *.nav-preview.raw.json
 *.nav.summary.json
