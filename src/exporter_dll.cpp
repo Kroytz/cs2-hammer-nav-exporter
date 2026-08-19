@@ -50,17 +50,6 @@ bool CopyGenerateRequest(const void* parameter, hammer_nav::GenerateRequest& req
     }
 }
 
-constexpr std::uintptr_t kIdaImageBase = 0x180000000ULL;
-constexpr std::uintptr_t kHammerToolVtableVa = 0x181CD0DC8ULL;
-constexpr std::uintptr_t kHammerToolVtable0Va = 0x181CD0D48ULL;
-constexpr std::uintptr_t kHammerToolVtable1Va = 0x181CD0D80ULL;
-constexpr std::uintptr_t kHammerToolVtable2Va = 0x181CD0D20ULL;
-constexpr std::uintptr_t kHammerToolVtable3Va = 0x181CD0D30ULL;
-constexpr std::uintptr_t kHammerToolUiVtableVa = 0x181CBC600ULL;
-constexpr std::uintptr_t kHammerToolUiVtable0Va = 0x181CBC5C0ULL;
-constexpr std::uintptr_t kGenerateNavPolyclipVa = 0x1803305E0ULL;
-constexpr std::uintptr_t kIslandRemovalRegistrarVa = 0x1801319C0ULL;
-constexpr std::uintptr_t kIslandRemovalAllHullsRegistrarVa = 0x180131900ULL;
 constexpr UINT kGenerateMessage = WM_APP + 0x54A;
 constexpr UINT_PTR kSecondStageTimer = 0x54B;
 
@@ -79,6 +68,7 @@ int g_uiStage = 0;
 bool* g_navEditingFlag = nullptr;
 bool g_savedNavEditingFlag = false;
 bool g_navEditingFlagOverridden = false;
+hammer_nav::RuntimeLayout g_runtimeLayout{};
 
 std::string PointerText(const char* label, std::uintptr_t value);
 
@@ -115,13 +105,15 @@ bool SafeReadPointer(std::uintptr_t address, std::uintptr_t& value) {
     }
 }
 
-std::uintptr_t FindHammerNavTool(std::uintptr_t hammerBase, std::string& diagnostic) {
+std::uintptr_t FindHammerNavTool(std::uintptr_t hammerBase,
+                                 const hammer_nav::HammerLayout& layout,
+                                 std::string& diagnostic) {
     const std::array<std::pair<std::size_t, std::uintptr_t>, 5> expected{{
-        {0, hammerBase + (kHammerToolVtableVa - kIdaImageBase)},
-        {16, hammerBase + (kHammerToolVtable0Va - kIdaImageBase)},
-        {24, hammerBase + (kHammerToolVtable1Va - kIdaImageBase)},
-        {248, hammerBase + (kHammerToolVtable2Va - kIdaImageBase)},
-        {256, hammerBase + (kHammerToolVtable3Va - kIdaImageBase)},
+        {layout.toolVtableOffsets[0], hammerBase + layout.toolVtableRvas[0]},
+        {layout.toolVtableOffsets[1], hammerBase + layout.toolVtableRvas[1]},
+        {layout.toolVtableOffsets[2], hammerBase + layout.toolVtableRvas[2]},
+        {layout.toolVtableOffsets[3], hammerBase + layout.toolVtableRvas[3]},
+        {layout.toolVtableOffsets[4], hammerBase + layout.toolVtableRvas[4]},
     }};
     SYSTEM_INFO info{};
     GetSystemInfo(&info);
@@ -173,8 +165,8 @@ std::uintptr_t FindHammerNavTool(std::uintptr_t hammerBase, std::string& diagnos
                         if (mainVtableOccurrences <= 8) {
                             std::uintptr_t mapDocument = 0;
                             std::uintptr_t ui = 0;
-                            SafeReadPointer(candidate + 240, mapDocument);
-                            SafeReadPointer(candidate + 336, ui);
+                            SafeReadPointer(candidate + layout.toolDocumentOffset, mapDocument);
+                            SafeReadPointer(candidate + layout.toolUiOffset, ui);
                             candidateDetails << " candidate=0x" << std::hex << candidate
                                              << std::dec << " matched_vptrs=" << matchedFields
                                              << " map=0x" << std::hex << mapDocument
@@ -183,9 +175,10 @@ std::uintptr_t FindHammerNavTool(std::uintptr_t hammerBase, std::string& diagnos
                         if (matches) {
                             std::uintptr_t mapDocument = 0;
                             std::uintptr_t ui = 0;
-                            if (SafeReadPointer(candidate + 240, mapDocument) && mapDocument != 0 &&
-                                SafeReadPointer(candidate + 336, ui) && ui != 0 &&
-                                IsReadableAddress(mapDocument, 320)) {
+                            if (SafeReadPointer(candidate + layout.toolDocumentOffset, mapDocument) &&
+                                mapDocument != 0 &&
+                                SafeReadPointer(candidate + layout.toolUiOffset, ui) && ui != 0 &&
+                                IsReadableAddress(mapDocument, layout.documentMinimumReadableSize)) {
                                 std::ostringstream stream;
                                 stream << "located CToolNavMeshPolyclip after scanning "
                                        << scannedBytes << " writable bytes; main_vtable_occurrences="
@@ -211,10 +204,12 @@ std::uintptr_t FindHammerNavTool(std::uintptr_t hammerBase, std::string& diagnos
     return 0;
 }
 
-std::uintptr_t FindHammerNavToolFromUi(std::uintptr_t hammerBase, std::string& diagnostic) {
+std::uintptr_t FindHammerNavToolFromUi(std::uintptr_t hammerBase,
+                                       const hammer_nav::HammerLayout& layout,
+                                       std::string& diagnostic) {
     constexpr std::size_t kChunkSize = 4 * 1024 * 1024;
-    const auto uiVtable = hammerBase + (kHammerToolUiVtableVa - kIdaImageBase);
-    const auto uiVtable0 = hammerBase + (kHammerToolUiVtable0Va - kIdaImageBase);
+    const auto uiVtable = hammerBase + layout.toolUiVtableRvas[0];
+    const auto uiVtable0 = hammerBase + layout.toolUiVtableRvas[1];
     const auto firstByte = static_cast<unsigned char>(uiVtable & 0xFF);
     std::vector<std::byte> buffer(kChunkSize);
     SYSTEM_INFO info{};
@@ -251,11 +246,13 @@ std::uintptr_t FindHammerNavToolFromUi(std::uintptr_t hammerBase, std::string& d
                         std::uintptr_t secondVtable = 0;
                         std::uintptr_t tool = 0;
                         std::uintptr_t mapDocument = 0;
-                        if (SafeReadPointer(ui + 16, secondVtable) && secondVtable == uiVtable0 &&
-                            SafeReadPointer(ui + 96, tool) && tool != 0 &&
-                            IsReadableAddress(tool, 344) &&
-                            SafeReadPointer(tool + 240, mapDocument) && mapDocument != 0 &&
-                            IsReadableAddress(mapDocument, 320)) {
+                        if (SafeReadPointer(ui + layout.uiSecondVtableOffset, secondVtable) &&
+                            secondVtable == uiVtable0 &&
+                            SafeReadPointer(ui + layout.uiToolOffset, tool) && tool != 0 &&
+                            IsReadableAddress(tool, layout.toolMinimumReadableSize) &&
+                            SafeReadPointer(tool + layout.toolDocumentOffset, mapDocument) &&
+                            mapDocument != 0 &&
+                            IsReadableAddress(mapDocument, layout.documentMinimumReadableSize)) {
                             std::ostringstream stream;
                             stream << "located CQToolNavMeshPolyclipUI after scanning "
                                    << scannedBytes << " writable bytes; occurrences=" << occurrences;
@@ -327,24 +324,28 @@ bool ReadQtPointerList(const void* listObject, std::vector<void*>& values) {
                                                     sizeof(std::uintptr_t))) return false;
     std::uintptr_t data = 0;
     if (!SafeReadPointer(reinterpret_cast<std::uintptr_t>(listObject), data) || data == 0 ||
-        !IsReadableAddress(data, 16)) return false;
+        !IsReadableAddress(data, g_runtimeLayout.hammer.qtListDataOffset)) return false;
     std::int32_t begin = 0;
     std::int32_t end = 0;
     __try {
-        begin = *reinterpret_cast<const std::int32_t*>(data + 8);
-        end = *reinterpret_cast<const std::int32_t*>(data + 12);
+        begin = *reinterpret_cast<const std::int32_t*>(
+            data + g_runtimeLayout.hammer.qtListBeginOffset);
+        end = *reinterpret_cast<const std::int32_t*>(
+            data + g_runtimeLayout.hammer.qtListEndOffset);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
     if (begin < 0 || end < begin || end - begin > 1'000'000) return false;
-    const auto array = data + 16 + static_cast<std::uintptr_t>(begin) * sizeof(std::uintptr_t);
+    const auto array = data + g_runtimeLayout.hammer.qtListDataOffset +
+        static_cast<std::uintptr_t>(begin) * sizeof(std::uintptr_t);
     if (!IsReadableAddress(array, static_cast<std::size_t>(end - begin) * sizeof(std::uintptr_t))) {
         return false;
     }
     values.reserve(static_cast<std::size_t>(end - begin));
     for (std::int32_t index = begin; index < end; ++index) {
         std::uintptr_t value = 0;
-        if (SafeReadPointer(data + 16 + static_cast<std::uintptr_t>(index) * sizeof(std::uintptr_t),
+        if (SafeReadPointer(data + g_runtimeLayout.hammer.qtListDataOffset +
+                            static_cast<std::uintptr_t>(index) * sizeof(std::uintptr_t),
                             value) && value != 0) {
             values.push_back(reinterpret_cast<void*>(value));
         }
@@ -428,14 +429,19 @@ bool ClickQtButtonByText(const char* wantedText) {
             std::uintptr_t documentOwner = 0;
             std::uintptr_t documentState = 0;
             std::uintptr_t targetMesh = 0;
-            if (SafeReadPointer(reinterpret_cast<std::uintptr_t>(object) + 96, tool) &&
-                tool != 0 && SafeReadPointer(tool + 240, document) && document != 0 &&
-                SafeReadPointer(document + 312, documentOwner) && documentOwner != 0) {
-                documentState = documentOwner + 16;
-                SafeReadPointer(documentState + 136, targetMesh);
+            const auto& layout = g_runtimeLayout.hammer;
+            if (SafeReadPointer(reinterpret_cast<std::uintptr_t>(object) + layout.uiToolOffset,
+                                tool) &&
+                tool != 0 && SafeReadPointer(tool + layout.toolDocumentOffset, document) &&
+                document != 0 &&
+                SafeReadPointer(document + layout.documentOwnerOffset, documentOwner) &&
+                documentOwner != 0) {
+                documentState = documentOwner + layout.documentStateOffset;
+                SafeReadPointer(documentState + layout.documentTargetMeshOffset, targetMesh);
                 AppendLog(g_uiLogPath, PointerText("nav_tool_object", tool));
                 AppendLog(g_uiLogPath, PointerText("nav_polyclip_source", targetMesh));
-                auto* navEditingFlag = reinterpret_cast<bool*>(documentState + 2618);
+                auto* navEditingFlag = reinterpret_cast<bool*>(
+                    documentState + layout.documentNavEditingFlagOffset);
                 MEMORY_BASIC_INFORMATION flagRegion{};
                 if (IsReadableAddress(reinterpret_cast<std::uintptr_t>(navEditingFlag), sizeof(bool)) &&
                     VirtualQuery(navEditingFlag, &flagRegion, sizeof(flagRegion)) != 0 &&
@@ -554,14 +560,14 @@ bool ClickQtButtonByText(const char* wantedText) {
     return false;
 }
 
-bool ResolveConVarByte(std::uintptr_t navSystemBase, std::uintptr_t registrarVa,
-                       bool*& storage) {
+bool ResolveConVarByte(std::uintptr_t navSystemBase, std::uintptr_t registrarRva,
+                       std::uint32_t valueOffset, bool*& storage) {
     std::uintptr_t pointer = 0;
-    const auto livePointerAddress = navSystemBase + (registrarVa - kIdaImageBase);
+    const auto livePointerAddress = navSystemBase + registrarRva;
     if (!SafeReadPointer(livePointerAddress, pointer) || pointer == 0) {
         return false;
     }
-    const std::array<std::uintptr_t, 2> candidates{pointer + 0x58, pointer};
+    const std::array<std::uintptr_t, 2> candidates{pointer + valueOffset, pointer};
     for (const auto candidate : candidates) {
         MEMORY_BASIC_INFORMATION region{};
         if (!IsReadableAddress(candidate, sizeof(bool)) ||
@@ -658,9 +664,12 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavGenerateStart(void* param
 
     GenerateRequest request{};
     if (!CopyGenerateRequest(parameter, request) || request.size != sizeof(GenerateRequest) ||
-        request.version != kProtocolVersion || request.logPath[0] == L'\0') {
+        request.version != kProtocolVersion || request.logPath[0] == L'\0' ||
+        request.layout.size != sizeof(RuntimeLayout) ||
+        request.layout.version != kRuntimeLayoutVersion) {
         return static_cast<DWORD>(GenerateResult::InvalidRequest);
     }
+    g_runtimeLayout = request.layout;
 
     HMODULE hammer = GetModuleHandleW(L"hammer.dll");
     if (hammer == nullptr) {
@@ -682,9 +691,11 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavGenerateStart(void* param
     const bool probeStatusOnly = request.reserved0 == 3;
     const bool uiOnly = probeActionsOnly || probeStatusOnly || openNavigationOnly;
     const bool conVarsResolved = !uiOnly &&
-        ResolveConVarByte(navSystemBase, kIslandRemovalRegistrarVa, islandRemoval) &&
-        ResolveConVarByte(navSystemBase, kIslandRemovalAllHullsRegistrarVa,
-                          islandRemovalAllHulls);
+        ResolveConVarByte(navSystemBase, request.layout.hammer.islandRemovalRegistrarRva,
+                          request.layout.hammer.conVarValueOffset, islandRemoval) &&
+        ResolveConVarByte(navSystemBase,
+                          request.layout.hammer.islandRemovalAllHullsRegistrarRva,
+                          request.layout.hammer.conVarValueOffset, islandRemovalAllHulls);
     AppendLog(request.logPath, PointerText("navsystem_base", navSystemBase));
     AppendLog(request.logPath, PointerText("island_removal_storage",
         reinterpret_cast<std::uintptr_t>(islandRemoval)));
@@ -731,7 +742,7 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavGenerateStart(void* param
     g_openNavigationOnly = openNavigationOnly;
     g_uiStage = 0;
     g_toolObject = 0;
-    g_generateFunction = hammerBase + (kGenerateNavPolyclipVa - kIdaImageBase);
+    g_generateFunction = hammerBase + request.layout.hammer.generateNavPolyclipRva;
     g_uiResult = static_cast<DWORD>(GenerateResult::UiDispatchFailed);
     g_dispatchWindow = candidate.window;
     SetLastError(ERROR_SUCCESS);
@@ -797,13 +808,16 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavExportStart(void* paramet
         return static_cast<DWORD>(ExportResult::InvalidRequest);
     }
     if (request.size != sizeof(ExportRequest) || request.version != kProtocolVersion ||
-        request.outputPath[0] == L'\0') {
+        request.outputPath[0] == L'\0' || request.expectedAreaCount == 0 ||
+        request.layout.size != sizeof(RuntimeLayout) ||
+        request.layout.version != kRuntimeLayoutVersion) {
         return static_cast<DWORD>(ExportResult::InvalidRequest);
     }
 
     try {
         ExtractOptions options{};
         options.expectedAreaCount = request.expectedAreaCount;
+        options.layout = request.layout.preview;
         std::string scanDiagnostic;
         const std::uintptr_t header = FindPreviewHeader(options, scanDiagnostic);
         AppendLog(request.logPath, scanDiagnostic);

@@ -1,11 +1,13 @@
 #pragma once
 
+#include "runtime_layout.h"
+
 #include <cstddef>
 #include <cstdint>
 
 namespace hammer_nav {
 
-inline constexpr std::uint32_t kProtocolVersion = 1;
+inline constexpr std::uint32_t kProtocolVersion = 2;
 inline constexpr std::size_t kPathCapacity = 1024;
 
 struct ExportRequest {
@@ -13,6 +15,7 @@ struct ExportRequest {
     std::uint32_t version = kProtocolVersion;
     std::uint32_t expectedAreaCount = 0;
     std::uint32_t reserved = 0;
+    RuntimeLayout layout{};
     wchar_t outputPath[kPathCapacity]{};
     wchar_t logPath[kPathCapacity]{};
 };
@@ -22,6 +25,7 @@ struct GenerateRequest {
     std::uint32_t version = kProtocolVersion;
     std::uint32_t reserved0 = 0; // 1 = controls; 2 = Navigation; 3 = visible labels.
     std::uint32_t reserved1 = 0;
+    RuntimeLayout layout{};
     wchar_t logPath[kPathCapacity]{};
 };
 

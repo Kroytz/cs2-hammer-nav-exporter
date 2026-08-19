@@ -1,4 +1,5 @@
 #include "export_protocol.h"
+#include "runtime_config.h"
 
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -72,16 +73,16 @@ void PrintUsage() {
     std::wcerr
         << L"This loader is inert unless both --inject and --allow-injection are supplied.\n"
         << L"Usage:\n"
-        << L"  HammerNavInjector --inject --allow-injection --pid <pid> --dll <path>\n"
+        << L"  HammerNavInjector --inject --allow-injection --pid <pid> --dll <path> --config <ini>\n"
         << L"    --out <json path> [--log <log path>] --expected-areas <count>\n"
         << L"  HammerNavInjector --inject --allow-injection --generate-only --pid <pid>\n"
-        << L"    --dll <path> --log <log path>\n"
+        << L"    --dll <path> --config <ini> --log <log path>\n"
         << L"  HammerNavInjector --inject --allow-injection --probe-actions --pid <pid>\n"
-        << L"    --dll <path> --log <log path>\n"
+        << L"    --dll <path> --config <ini> --log <log path>\n"
         << L"  HammerNavInjector --inject --allow-injection --probe-status --pid <pid>\n"
-        << L"    --dll <path> --log <log path>\n"
+        << L"    --dll <path> --config <ini> --log <log path>\n"
         << L"  HammerNavInjector --inject --allow-injection --open-navigation --pid <pid>\n"
-        << L"    --dll <path> --log <log path>\n";
+        << L"    --dll <path> --config <ini> --log <log path>\n";
 }
 
 } // namespace
@@ -96,6 +97,7 @@ int wmain(int argc, wchar_t** argv) {
     DWORD processId = 0;
     std::uint32_t expectedAreas = 0;
     std::filesystem::path dllPath;
+    std::filesystem::path configPath;
     std::filesystem::path outputPath;
     std::filesystem::path logPath;
 
@@ -116,6 +118,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (argument == L"--open-navigation") { generateOnly = true; openNavigation = true; }
         else if (argument == L"--pid") processId = std::stoul(requireValue(L"--pid"));
         else if (argument == L"--dll") dllPath = requireValue(L"--dll");
+        else if (argument == L"--config") configPath = requireValue(L"--config");
         else if (argument == L"--out") outputPath = requireValue(L"--out");
         else if (argument == L"--log") logPath = requireValue(L"--log");
         else if (argument == L"--expected-areas") expectedAreas = std::stoul(requireValue(L"--expected-areas"));
@@ -126,7 +129,7 @@ int wmain(int argc, wchar_t** argv) {
         PrintUsage();
         return 3;
     }
-    if (processId == 0 || dllPath.empty() ||
+    if (processId == 0 || dllPath.empty() || configPath.empty() ||
         (!generateOnly && (outputPath.empty() || expectedAreas == 0)) ||
         (generateOnly && logPath.empty())) {
         if (!generateOnly && expectedAreas == 0) {
@@ -144,11 +147,19 @@ int wmain(int argc, wchar_t** argv) {
     }
 
     dllPath = std::filesystem::absolute(dllPath);
+    configPath = std::filesystem::absolute(configPath);
     if (!outputPath.empty()) outputPath = std::filesystem::absolute(outputPath);
     if (logPath.empty()) logPath = outputPath.wstring() + L".log";
     else logPath = std::filesystem::absolute(logPath);
     if (!std::filesystem::is_regular_file(dllPath)) {
         std::wcerr << L"DLL does not exist: " << dllPath << L"\n";
+        return 5;
+    }
+    hammer_nav::RuntimeLayout runtimeLayout{};
+    std::string configError;
+    if (!hammer_nav::LoadRuntimeLayout(configPath, runtimeLayout, configError)) {
+        std::wcerr << L"Failed to load runtime configuration " << configPath << L"\n";
+        std::cerr << configError << "\n";
         return 5;
     }
 
@@ -199,12 +210,14 @@ int wmain(int argc, wchar_t** argv) {
     if (generateOnly) {
         hammer_nav::GenerateRequest request{};
         request.reserved0 = probeActions ? 1U : (openNavigation ? 2U : (probeStatus ? 3U : 0U));
+        request.layout = runtimeLayout;
         wcsncpy_s(request.logPath, logPath.c_str(), _TRUNCATE);
         const auto* begin = reinterpret_cast<const std::byte*>(&request);
         requestBytes.assign(begin, begin + sizeof(request));
     } else {
         hammer_nav::ExportRequest request{};
         request.expectedAreaCount = expectedAreas;
+        request.layout = runtimeLayout;
         wcsncpy_s(request.outputPath, outputPath.c_str(), _TRUNCATE);
         wcsncpy_s(request.logPath, logPath.c_str(), _TRUNCATE);
         const auto* begin = reinterpret_cast<const std::byte*>(&request);

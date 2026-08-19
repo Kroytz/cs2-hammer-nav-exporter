@@ -11,6 +11,30 @@
 
 namespace {
 
+hammer_nav::PreviewLayout SyntheticLayout() {
+    hammer_nav::PreviewLayout layout{};
+    layout.headerAreaCountOffset = 8;
+    layout.headerAreaArrayOffset = 16;
+    layout.areaPolygonIndexOffset = 8;
+    layout.areaCenterOffset = 24;
+    layout.areaFlagsOffset = 64;
+    layout.areaMeshOffset = 80;
+    layout.areaStoredIndexOffset = 100;
+    layout.areaConnectionsOffset = 144;
+    layout.areaConnectionSlotStride = 8;
+    layout.meshVertexArrayOffset = 40;
+    layout.meshPolygonRecordsOffset = 112;
+    layout.polygonRecordStride = 20;
+    layout.polygonVertexCountOffset = 16;
+    layout.polygonVertexIndexStride = 4;
+    layout.connectionCountOffset = 0;
+    layout.connectionRecordsOffset = 8;
+    layout.connectionRecordStride = 16;
+    layout.connectionTargetAreaOffset = 0;
+    layout.connectionTargetEdgeOffset = 8;
+    return layout;
+}
+
 template <typename T, std::size_t Size>
 void Put(std::array<std::byte, Size>& buffer, std::size_t offset, const T& value) {
     std::memcpy(buffer.data() + offset, &value, sizeof(value));
@@ -80,6 +104,7 @@ int main() {
     Put(header, 16, areaArray);
     ExtractOptions options{};
     options.expectedAreaCount = 2;
+    options.layout = SyntheticLayout();
     NavPreview directPreview;
     std::string error;
     if (!ExtractPreview(reinterpret_cast<std::uintptr_t>(header.data()), options,

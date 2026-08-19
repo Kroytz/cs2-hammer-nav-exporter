@@ -1,5 +1,7 @@
 #pragma once
 
+#include "runtime_layout.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -38,6 +40,7 @@ struct ExtractOptions {
     std::uint32_t expectedAreaCount{};
     std::uint32_t maximumAreaCount{2'000'000};
     std::uint32_t maximumConnectionsPerEdge{4096};
+    PreviewLayout layout{};
 };
 
 std::uintptr_t FindPreviewHeader(const ExtractOptions& options, std::string& diagnostic);

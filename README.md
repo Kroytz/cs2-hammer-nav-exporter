@@ -18,7 +18,7 @@ This project is not affiliated with or endorsed by Valve Corporation.
 
 ## Status
 
-The current address set is verified for:
+The current runtime profile is stored in `config\cs2-build.ini` and verified for:
 
 | Module | SHA-256 |
 | --- | --- |
@@ -34,13 +34,16 @@ two-stage extraction of the Workshop package for `ze_ffxii_westersand_v8`.
 - Counter-Strike 2 Workshop Tools with Hammer installed
 - PowerShell 7 (`pwsh`)
 - Visual Studio 2022 C++ Build Tools and CMake 3.24+ when building from source
-- `Source2Viewer-CLI.exe` from
-  [ValveResourceFormat releases](https://github.com/ValveResourceFormat/ValveResourceFormat/releases)
-  when processing VPK input
+- Internet access on the first VPK run, or a manually installed
+  `Source2Viewer-CLI.exe`
 
-Do not use the GUI-only `Source2Viewer.exe` for unattended VPK extraction. Place
-the CLI executable and its shipped native DLLs in `tools\bin`, put the CLI at
-`D:\Source2Viewer-CLI.exe`, or make `Source2Viewer-CLI.exe` available on `PATH`.
+Do not use the GUI-only `Source2Viewer.exe` for unattended VPK extraction. When
+the CLI is missing, the VPK wrapper queries the latest official
+[ValveResourceFormat release](https://github.com/ValveResourceFormat/ValveResourceFormat/releases),
+downloads the Windows x64 CLI ZIP, verifies GitHub's SHA-256 digest when the API
+provides one, and installs it to `s2v-cli` at the repository root. Existing CLI
+installs are never auto-updated. Use `-SkipSource2ViewerDownload` to require a
+manual installation in `tools\bin`, `D:\Source2Viewer-CLI.exe`, or `PATH`.
 
 ## Build
 
@@ -60,6 +63,11 @@ The PowerShell pipeline searches these locations for
 3. `build`
 4. `out\build\Release`
 5. `build-ninja`
+
+Runtime addresses and object layouts are not compiled into these binaries. The
+default profile is `config\cs2-build.ini`; pass `-ConfigPath` to test another
+profile. See [config/README.md](config/README.md) for the IDA-backed recovery and
+validation procedure after a CS2 update.
 
 ## Quick start
 
@@ -88,7 +96,7 @@ You can also drag a `.vmap` or `.vpk` onto
 `tools\Run-HammerNavPipeline.cmd` after building the project and installing the
 optional VRF CLI dependency.
 
-Use `-PlanOnly` to inspect all paths, dependency detection, and module hashes
+Use `-PlanOnly` to inspect all paths, dependency detection, runtime profile, and module hashes
 without writing, launching Hammer, or injecting. Use `-ExtractOnly` with the VPK
 wrapper to stop after VMap recovery.
 
@@ -141,6 +149,8 @@ src/        Native injector, Hammer automation DLL, and JSON extractor
 tests/      Synthetic memory-layout and JSON export test
 tools/      End-to-end PowerShell and drag-and-drop entry points
 tools/bin/  Local/release binaries and optional VRF CLI (not committed)
+config/     Runtime addresses, layouts, hashes, and update instructions
+s2v-cli/    Automatically downloaded VRF CLI installation (not committed)
 ```
 
 ## Troubleshooting
@@ -159,9 +169,13 @@ tools/bin/  Local/release binaries and optional VRF CLI (not committed)
 
 ## Third-party software
 
-ValveResourceFormat is a separate project and is not included in this repository.
-Refer to its own license and release documentation. Counter-Strike, Source 2, and
-Hammer are Valve trademarks.
+Powered by [Source 2 Viewer](https://s2v.app)
+([ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat)).
+
+ValveResourceFormat is downloaded separately under the MIT License and is not
+part of this repository's source code. Its notice is preserved in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and copied into automatic CLI
+installations. Counter-Strike, Source 2, and Hammer are Valve trademarks.
 
 ## License
 

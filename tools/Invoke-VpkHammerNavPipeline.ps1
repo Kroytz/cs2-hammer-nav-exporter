@@ -8,6 +8,7 @@ param(
     [string]$Source2ViewerCliPath,
     [string]$Cs2Root = 'D:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive',
     [string]$GameInfoPath,
+    [string]$ConfigPath,
     [ValidatePattern('^[A-Za-z0-9_-]+$')]
     [string]$AddonName = 'navgen_probe',
     [ValidateRange(1, 256)]
@@ -18,6 +19,7 @@ param(
     [bool]$ForceClose = $true,
     [switch]$AllowUnverifiedBuild,
     [switch]$AllowInjection,
+    [switch]$SkipSource2ViewerDownload,
     [switch]$PlanOnly
 )
 
@@ -35,6 +37,7 @@ function Find-Source2ViewerCli {
     param([string]$RequestedPath)
     $candidates = [Collections.Generic.List[string]]::new()
     if (-not [string]::IsNullOrWhiteSpace($RequestedPath)) { $candidates.Add($RequestedPath) }
+    $candidates.Add((Join-Path $script:ProjectRoot 's2v-cli\Source2Viewer-CLI.exe'))
     $candidates.Add((Join-Path $PSScriptRoot 'bin\Source2Viewer-CLI.exe'))
     $candidates.Add('D:\Source2Viewer-CLI.exe')
     $fromPath = Get-Command 'Source2Viewer-CLI.exe' -ErrorAction SilentlyContinue
@@ -45,6 +48,90 @@ function Find-Source2ViewerCli {
         }
     }
     return $null
+}
+
+function Install-Source2ViewerCli {
+    $releaseApi = 'https://api.github.com/repos/ValveResourceFormat/ValveResourceFormat/releases/latest'
+    $installRoot = Join-Path $script:ProjectRoot 's2v-cli'
+    $temporaryZip = Join-Path ([IO.Path]::GetTempPath()) ("s2v-cli-$([Guid]::NewGuid().ToString('N')).zip")
+    $temporaryExtract = Join-Path ([IO.Path]::GetTempPath()) ("s2v-cli-$([Guid]::NewGuid().ToString('N'))")
+    try {
+        Write-Host 'Source2Viewer CLI was not found; querying the latest official VRF release...'
+        $headers = @{
+            Accept = 'application/vnd.github+json'
+            'User-Agent' = 'cs2-hammer-nav-exporter'
+            'X-GitHub-Api-Version' = '2022-11-28'
+        }
+        $releaseTag = 'latest'
+        $assetName = 'cli-windows-x64.zip'
+        $downloadUrl = 'https://github.com/ValveResourceFormat/ValveResourceFormat/releases/latest/download/cli-windows-x64.zip'
+        $releaseDigest = $null
+        try {
+            $release = Invoke-RestMethod -Uri $releaseApi -Headers $headers
+            $assets = @($release.assets | Where-Object {
+                $_.name -match '(?i)^cli-windows-x64(?:[-.].*)?\.zip$' -or
+                $_.name -ieq 'cli-windows-x64.zip'
+            })
+            if ($assets.Count -ne 1) {
+                $names = (@($release.assets | ForEach-Object name) -join ', ')
+                throw "Expected one Windows x64 CLI ZIP in release $($release.tag_name); assets: $names"
+            }
+            $asset = $assets[0]
+            $releaseTag = $release.tag_name
+            $assetName = $asset.name
+            $downloadUrl = $asset.browser_download_url
+            if ($asset.PSObject.Properties.Name -contains 'digest') { $releaseDigest = $asset.digest }
+        } catch {
+            Write-Warning "GitHub release API was unavailable ($($_.Exception.Message)); using the official latest-release asset URL."
+        }
+        Write-Host "Downloading VRF ${releaseTag}: $assetName"
+        Invoke-WebRequest -Uri $downloadUrl -Headers $headers -OutFile $temporaryZip
+        $downloadHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $temporaryZip).Hash
+        if (-not [string]::IsNullOrWhiteSpace($releaseDigest) -and
+            $releaseDigest -match '^sha256:(?<hash>[0-9a-fA-F]{64})$' -and
+            $downloadHash -ine $Matches.hash) {
+            throw "Downloaded archive hash does not match the GitHub release digest."
+        }
+        [IO.Directory]::CreateDirectory($temporaryExtract) | Out-Null
+        Expand-Archive -LiteralPath $temporaryZip -DestinationPath $temporaryExtract -Force
+        $cliFiles = @(Get-ChildItem -LiteralPath $temporaryExtract -Recurse -File -Filter 'Source2Viewer-CLI.exe')
+        if ($cliFiles.Count -ne 1) {
+            throw "The downloaded archive contains $($cliFiles.Count) Source2Viewer-CLI.exe files."
+        }
+        [IO.Directory]::CreateDirectory($installRoot) | Out-Null
+        Copy-Item -Path (Join-Path $cliFiles[0].DirectoryName '*') -Destination $installRoot -Recurse -Force
+        $notice = Join-Path $script:ProjectRoot 'THIRD_PARTY_NOTICES.md'
+        if (Test-Path -LiteralPath $notice -PathType Leaf) {
+            Copy-Item -LiteralPath $notice -Destination (Join-Path $installRoot 'THIRD_PARTY_NOTICES.md') -Force
+        }
+        $metadata = [ordered]@{
+            repository = 'https://github.com/ValveResourceFormat/ValveResourceFormat'
+            release = $releaseTag
+            asset = $assetName
+            asset_sha256 = $downloadHash
+            installed_at = [DateTime]::UtcNow.ToString('o')
+        } | ConvertTo-Json
+        [IO.File]::WriteAllText((Join-Path $installRoot 'install-metadata.json'),
+            $metadata + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        $installedCli = Join-Path $installRoot 'Source2Viewer-CLI.exe'
+        if (-not (Test-Path -LiteralPath $installedCli -PathType Leaf)) {
+            throw "Source2Viewer CLI installation did not produce $installedCli"
+        }
+        Write-Host "Installed Source2Viewer CLI: $installedCli"
+        return (Resolve-FullPath -Path $installedCli -MustExist)
+    } finally {
+        if (Test-Path -LiteralPath $temporaryZip -PathType Leaf) {
+            [IO.File]::Delete($temporaryZip)
+        }
+        if (Test-Path -LiteralPath $temporaryExtract -PathType Container) {
+            $resolvedTemporaryRoot = (Resolve-Path -LiteralPath $temporaryExtract).Path
+            $systemTemporaryRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+            if ($resolvedTemporaryRoot.StartsWith($systemTemporaryRoot, [StringComparison]::OrdinalIgnoreCase) -and
+                [IO.Path]::GetFileName($resolvedTemporaryRoot).StartsWith('s2v-cli-', [StringComparison]::OrdinalIgnoreCase)) {
+                [IO.Directory]::Delete($resolvedTemporaryRoot, $true)
+            }
+        }
+    }
 }
 
 function Get-VpkEntries {
@@ -168,6 +255,11 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
 }
 $ExtractionDirectory = Resolve-FullPath -Path $ExtractionDirectory
 $OutputDirectory = Resolve-FullPath -Path $OutputDirectory
+$script:ProjectRoot = Resolve-FullPath -Path (Join-Path $PSScriptRoot '..') -MustExist
+if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
+    $ConfigPath = Join-Path $script:ProjectRoot 'config\cs2-build.ini'
+}
+$ConfigPath = Resolve-FullPath -Path $ConfigPath -MustExist
 $script:CliPath = Find-Source2ViewerCli -RequestedPath $Source2ViewerCliPath
 $VMapPipeline = Join-Path $PSScriptRoot 'Invoke-HammerNavPipeline.ps1'
 if (-not (Test-Path -LiteralPath $VMapPipeline -PathType Leaf)) {
@@ -180,7 +272,10 @@ if ($PlanOnly) {
         input_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $VpkPath).Hash
         source2viewer_cli = $script:CliPath
         cli_available = $null -ne $script:CliPath
+        cli_auto_download = -not [bool]$SkipSource2ViewerDownload
+        cli_install_directory = Join-Path $script:ProjectRoot 's2v-cli'
         gameinfo = $GameInfoPath
+        runtime_config = $ConfigPath
         extraction_directory = $ExtractionDirectory
         map_pattern = $MapPattern
         full_vpk_decompile = [bool]$FullVpkDecompile
@@ -197,7 +292,10 @@ if (-not $ExtractOnly -and -not $AllowInjection) {
     throw 'Pass -AllowInjection to acknowledge the later Hammer injection stage.'
 }
 if ($null -eq $script:CliPath) {
-    throw 'Source2Viewer-CLI.exe was not found. Put the CLI and its native DLLs in tools\bin, place it at D:\Source2Viewer-CLI.exe, or pass -Source2ViewerCliPath.'
+    if ($SkipSource2ViewerDownload) {
+        throw 'Source2Viewer-CLI.exe was not found and -SkipSource2ViewerDownload was supplied.'
+    }
+    $script:CliPath = Install-Source2ViewerCli
 }
 
 $helpOutput = (& $script:CliPath --help 2>&1 | Out-String)
@@ -286,6 +384,7 @@ if ($ExtractOnly) {
         input_vpk = $VpkPath
         nested_vpk = if ($null -eq $nestedVpk) { $null } else { $nestedVpk.Path }
         gameinfo = $GameInfoPath
+        runtime_config = $ConfigPath
         extraction_directory = $ExtractionDirectory
         selected_vmap = $selectedVMap.FullName
         selected_vmap_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $selectedVMap.FullName).Hash
@@ -302,6 +401,7 @@ $pipelineArguments = @{
     ForceClose = $ForceClose
     AllowInjection = $true
 }
+$pipelineArguments.ConfigPath = $ConfigPath
 if ($KeepHammerOpen) { $pipelineArguments.KeepHammerOpen = $true }
 if ($AllowUnverifiedBuild) { $pipelineArguments.AllowUnverifiedBuild = $true }
 & $VMapPipeline @pipelineArguments

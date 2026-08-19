@@ -19,6 +19,7 @@
 # Local/runtime dependencies and packaged binaries
 /tools/bin/*
 !/tools/bin/README.md
+/s2v-cli/
 
 # Generated navigation data and logs
 *.nav.json

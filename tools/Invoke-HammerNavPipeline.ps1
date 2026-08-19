@@ -4,6 +4,7 @@ param(
     [string]$VMapPath,
     [string]$OutputDirectory,
     [string]$Cs2Root = 'D:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive',
+    [string]$ConfigPath,
     [ValidatePattern('^[A-Za-z0-9_-]+$')]
     [string]$AddonName = 'navgen_probe',
     [string[]]$DependencyDirectory,
@@ -25,14 +26,31 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$ExpectedHammerSha256 = '58AAA74D4F435BB6D377BE357E6FC5DBCBEB1F36535B8DA2D73EA3C3115BCFF9'
-$ExpectedNavSystemSha256 = 'A2D67F23FB2A4606E81F7B0720717DED0E2E8694F6EF14B5E94D4E6C87B2F586'
-
 function Resolve-FullPath {
     param([Parameter(Mandatory = $true)][string]$Path, [switch]$MustExist)
     $expanded = [Environment]::ExpandEnvironmentVariables($Path)
     if ($MustExist) { return (Resolve-Path -LiteralPath $expanded).Path }
     return [IO.Path]::GetFullPath($expanded)
+}
+
+function Read-IniFile {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $result = @{}
+    $section = $null
+    foreach ($rawLine in Get-Content -LiteralPath $Path) {
+        $line = $rawLine.Trim()
+        if ($line.Length -eq 0 -or $line.StartsWith(';') -or $line.StartsWith('#')) { continue }
+        if ($line -match '^\[(?<name>[^\]]+)\]$') {
+            $section = $Matches.name
+            if (-not $result.ContainsKey($section)) { $result[$section] = @{} }
+            continue
+        }
+        if ($null -eq $section -or $line -notmatch '^(?<key>[^=]+)=(?<value>.*)$') {
+            throw "Invalid INI line in ${Path}: $rawLine"
+        }
+        $result[$section][$Matches.key.Trim()] = $Matches.value.Trim()
+    }
+    return $result
 }
 
 function Invoke-Injector {
@@ -155,6 +173,19 @@ $VMapPath = Resolve-FullPath -Path $VMapPath -MustExist
 if ([IO.Path]::GetExtension($VMapPath) -ine '.vmap') { throw "Input must be a .vmap file: $VMapPath" }
 $Cs2Root = Resolve-FullPath -Path $Cs2Root -MustExist
 $script:ProjectRoot = Resolve-FullPath -Path (Join-Path $PSScriptRoot '..') -MustExist
+if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
+    $ConfigPath = Join-Path $ProjectRoot 'config\cs2-build.ini'
+}
+$script:ConfigPath = Resolve-FullPath -Path $ConfigPath -MustExist
+$runtimeProfile = Read-IniFile -Path $script:ConfigPath
+foreach ($requiredKey in @('profile_name', 'hammer_sha256', 'navsystem_sha256')) {
+    if (-not $runtimeProfile.Build.ContainsKey($requiredKey) -or
+        [string]::IsNullOrWhiteSpace($runtimeProfile.Build[$requiredKey])) {
+        throw "Runtime configuration is missing [Build] $requiredKey`: $($script:ConfigPath)"
+    }
+}
+$ExpectedHammerSha256 = $runtimeProfile.Build.hammer_sha256.ToUpperInvariant()
+$ExpectedNavSystemSha256 = $runtimeProfile.Build.navsystem_sha256.ToUpperInvariant()
 $BundledBin = Join-Path $PSScriptRoot 'bin'
 $binaryDirectories = @(
     $BundledBin,
@@ -226,6 +257,8 @@ $plan = [ordered]@{
     target_vmap = $TargetVMap
     dependencies = @($autoDependencies)
     output_json = $UsableJson
+    runtime_profile = $runtimeProfile.Build.profile_name
+    runtime_config = $script:ConfigPath
     hammer_sha256 = $HammerHash
     navsystem_sha256 = $NavSystemHash
 }
@@ -276,7 +309,8 @@ try {
         [IO.File]::WriteAllText($GenerationLog, '', [Text.UTF8Encoding]::new($false))
         Write-Host "Generation attempt $attempt/$GenerationAttempts..."
         $exitCode = Invoke-Injector @('--inject', '--allow-injection', '--generate-only',
-            '--pid', "$($HammerProcess.Id)", '--dll', $AutomationDll, '--log', $GenerationLog)
+            '--pid', "$($HammerProcess.Id)", '--dll', $AutomationDll,
+            '--config', $script:ConfigPath, '--log', $GenerationLog)
         if ($exitCode -eq 0) { $generated = $true; break }
         if ($attempt -lt $GenerationAttempts) {
             Write-Warning "Generation attempt returned $exitCode; retrying after 10 seconds."
@@ -286,7 +320,8 @@ try {
     if (-not $generated) { throw "Generation failed after $GenerationAttempts attempts. See $GenerationLog" }
 
     $statusExit = Invoke-Injector @('--inject', '--allow-injection', '--probe-status',
-        '--pid', "$($HammerProcess.Id)", '--dll', $AutomationDll, '--log', $StatusLog)
+        '--pid', "$($HammerProcess.Id)", '--dll', $AutomationDll,
+        '--config', $script:ConfigPath, '--log', $StatusLog)
     if ($statusExit -ne 0) { throw "Status probe failed with exit code $statusExit. See $StatusLog" }
     $statusText = Get-Content -LiteralPath $StatusLog -Raw
     $matches = [regex]::Matches($statusText, 'Generation complete\.\s+(\d+)\s+areas\.')
@@ -296,7 +331,8 @@ try {
     Write-Host "Hammer generated $AreaCount areas."
 
     $exportExit = Invoke-Injector @('--inject', '--allow-injection', '--pid', "$($HammerProcess.Id)",
-        '--dll', $AutomationDll, '--out', $RawJson, '--log', $ExportLog,
+        '--dll', $AutomationDll, '--config', $script:ConfigPath,
+        '--out', $RawJson, '--log', $ExportLog,
         '--expected-areas', "$AreaCount")
     if ($exportExit -ne 0) { throw "Export failed with exit code $exportExit. See $ExportLog" }
     & $RepairScript -InputPath $RawJson -OutputPath $UsableJson | Out-Host
@@ -307,6 +343,8 @@ try {
         input_vmap = $VMapPath
         input_sha256 = $plan.input_sha256
         addon = $AddonName
+        runtime_profile = $runtimeProfile.Build.profile_name
+        runtime_config = $script:ConfigPath
         hammer_sha256 = $HammerHash
         navsystem_sha256 = $NavSystemHash
         raw_json = $RawJson

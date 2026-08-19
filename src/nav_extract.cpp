@@ -59,7 +59,8 @@ bool ReadAreaPointer(std::uintptr_t areaArray, std::uint32_t index, std::uintptr
 }
 
 bool ReadPolygonVertices(std::uintptr_t areaAddress, std::int32_t polygonIndex,
-                         std::vector<Vec3>& vertices, std::string& error) {
+                         const PreviewLayout& layout, std::vector<Vec3>& vertices,
+                         std::string& error) {
     vertices.clear();
     if (polygonIndex < 0) {
         error = "oriented/synthetic area has no indexed polygon in the preview mesh";
@@ -69,16 +70,18 @@ bool ReadPolygonVertices(std::uintptr_t areaAddress, std::int32_t polygonIndex,
     std::uintptr_t mesh = 0;
     std::uintptr_t vertexArray = 0;
     std::uintptr_t polygonRecords = 0;
-    if (!ReadValue(areaAddress + 80, mesh) || mesh == 0 ||
-        !ReadValue(mesh + 40, vertexArray) || vertexArray == 0 ||
-        !ReadValue(mesh + 112, polygonRecords) || polygonRecords == 0) {
+    if (!ReadValue(areaAddress + layout.areaMeshOffset, mesh) || mesh == 0 ||
+        !ReadValue(mesh + layout.meshVertexArrayOffset, vertexArray) || vertexArray == 0 ||
+        !ReadValue(mesh + layout.meshPolygonRecordsOffset, polygonRecords) || polygonRecords == 0) {
         error = "invalid polygon mesh pointers";
         return false;
     }
 
-    const std::uintptr_t record = polygonRecords + static_cast<std::uintptr_t>(polygonIndex) * 20;
+    const std::uintptr_t record = polygonRecords +
+        static_cast<std::uintptr_t>(polygonIndex) * layout.polygonRecordStride;
     std::uint8_t vertexCount = 0;
-    if (!ReadValue(record + 16, vertexCount) || vertexCount < 3 || vertexCount > 4) {
+    if (!ReadValue(record + layout.polygonVertexCountOffset, vertexCount) ||
+        vertexCount < 3 || vertexCount > 4) {
         error = "unexpected polygon vertex count";
         return false;
     }
@@ -86,7 +89,8 @@ bool ReadPolygonVertices(std::uintptr_t areaAddress, std::int32_t polygonIndex,
     vertices.reserve(vertexCount);
     for (std::uint32_t vertex = 0; vertex < vertexCount; ++vertex) {
         std::int32_t vertexIndex = -1;
-        if (!ReadValue(record + static_cast<std::uintptr_t>(vertex) * 4, vertexIndex) ||
+        if (!ReadValue(record + static_cast<std::uintptr_t>(vertex) *
+                       layout.polygonVertexIndexStride, vertexIndex) ||
             vertexIndex < 0 || vertexIndex > 20'000'000) {
             error = "invalid polygon vertex index";
             return false;
@@ -106,10 +110,11 @@ bool ValidateHeader(std::uintptr_t header, const ExtractOptions& options,
                     std::uint32_t& areaCount, int& score) {
     score = 0;
     std::uintptr_t areaArray = 0;
-    if (header == 0 || !ReadValue(header + 8, areaCount) || areaCount == 0 ||
+    const auto& layout = options.layout;
+    if (header == 0 || !ReadValue(header + layout.headerAreaCountOffset, areaCount) || areaCount == 0 ||
         areaCount > options.maximumAreaCount ||
         (options.expectedAreaCount != 0 && areaCount != options.expectedAreaCount) ||
-        !ReadValue(header + 16, areaArray) || areaArray == 0) {
+        !ReadValue(header + layout.headerAreaArrayOffset, areaArray) || areaArray == 0) {
         return false;
     }
 
@@ -124,17 +129,17 @@ bool ValidateHeader(std::uintptr_t header, const ExtractOptions& options,
         std::int32_t polygonIndex = -2;
         Vec3 center{};
         if (!ReadAreaPointer(areaArray, index, area) ||
-            !ReadValue(area + 100, storedIndex) || storedIndex != index ||
-            !ReadValue(area + 8, polygonIndex) || polygonIndex < -1 ||
+            !ReadValue(area + layout.areaStoredIndexOffset, storedIndex) || storedIndex != index ||
+            !ReadValue(area + layout.areaPolygonIndexOffset, polygonIndex) || polygonIndex < -1 ||
             polygonIndex > 20'000'000 ||
-            !ReadValue(area + 24, center) || !IsFiniteCoordinate(center)) {
+            !ReadValue(area + layout.areaCenterOffset, center) || !IsFiniteCoordinate(center)) {
             return false;
         }
         score += 4;
 
         std::vector<Vec3> vertices;
         std::string vertexError;
-        if (ReadPolygonVertices(area, polygonIndex, vertices, vertexError)) {
+        if (ReadPolygonVertices(area, polygonIndex, layout, vertices, vertexError)) {
             score += polygonIndex < 0 ? 1 : 4;
         } else {
             return false;
@@ -211,10 +216,12 @@ std::uintptr_t FindPreviewHeader(const ExtractOptions& options, std::string& dia
                         const auto* found = static_cast<const std::byte*>(foundByte);
                         const std::size_t position = static_cast<std::size_t>(found - buffer.data());
                         const std::uintptr_t countAddress = regionBase + offset + position;
-                        if ((countAddress & 3U) == 0 && offset + position >= 8 &&
+                        if ((countAddress & 3U) == 0 &&
+                            offset + position >= options.layout.headerAreaCountOffset &&
                             found + needle.size() <= end &&
                             std::memcmp(found, needle.data(), needle.size()) == 0) {
-                            const std::uintptr_t header = countAddress - 8;
+                            const std::uintptr_t header = countAddress -
+                                options.layout.headerAreaCountOffset;
                             std::uint32_t areaCount = 0;
                             int score = 0;
                             if (ValidateHeader(header, options, areaCount, score)) {
@@ -258,7 +265,8 @@ bool ExtractPreview(std::uintptr_t headerAddress, const ExtractOptions& options,
     }
 
     std::uintptr_t areaArray = 0;
-    if (!ReadValue(headerAddress + 16, areaArray)) {
+    const auto& layout = options.layout;
+    if (!ReadValue(headerAddress + layout.headerAreaArrayOffset, areaArray)) {
         error = "failed to read nav preview header";
         return false;
     }
@@ -279,14 +287,16 @@ bool ExtractPreview(std::uintptr_t headerAddress, const ExtractOptions& options,
 
         Area area{};
         area.id = index;
-        if (!ReadValue(areaAddress + 8, area.polygonIndex) ||
-            !ReadValue(areaAddress + 24, area.center) ||
-            !ReadValue(areaAddress + 64, area.flags) || !IsFiniteCoordinate(area.center)) {
+        if (!ReadValue(areaAddress + layout.areaPolygonIndexOffset, area.polygonIndex) ||
+            !ReadValue(areaAddress + layout.areaCenterOffset, area.center) ||
+            !ReadValue(areaAddress + layout.areaFlagsOffset, area.flags) ||
+            !IsFiniteCoordinate(area.center)) {
             error = "failed to read area fields at index " + std::to_string(index);
             return false;
         }
         std::string vertexError;
-        if (!ReadPolygonVertices(areaAddress, area.polygonIndex, area.vertices, vertexError)) {
+        if (!ReadPolygonVertices(areaAddress, area.polygonIndex, layout,
+                                 area.vertices, vertexError)) {
             error = "failed to read polygon at area " + std::to_string(index) + ": " + vertexError;
             return false;
         }
@@ -302,12 +312,13 @@ bool ExtractPreview(std::uintptr_t headerAddress, const ExtractOptions& options,
                                                               : static_cast<std::uint32_t>(area.vertices.size());
         for (std::uint32_t edge = 0; edge < edgeCount; ++edge) {
             std::uintptr_t connections = 0;
-            if (!ReadValue(areaAddresses[index] + 144 + static_cast<std::uintptr_t>(edge) * 8,
+            if (!ReadValue(areaAddresses[index] + layout.areaConnectionsOffset +
+                           static_cast<std::uintptr_t>(edge) * layout.areaConnectionSlotStride,
                            connections) || connections == 0) {
                 continue;
             }
             std::uint32_t connectionCount = 0;
-            if (!ReadValue(connections, connectionCount) ||
+            if (!ReadValue(connections + layout.connectionCountOffset, connectionCount) ||
                 connectionCount > options.maximumConnectionsPerEdge) {
                 preview.warnings.push_back("area " + std::to_string(index) +
                                            " edge " + std::to_string(edge) +
@@ -315,11 +326,12 @@ bool ExtractPreview(std::uintptr_t headerAddress, const ExtractOptions& options,
                 continue;
             }
             for (std::uint32_t connection = 0; connection < connectionCount; ++connection) {
-                const std::uintptr_t record = connections + 8 +
-                                              static_cast<std::uintptr_t>(connection) * 16;
+                const std::uintptr_t record = connections + layout.connectionRecordsOffset +
+                    static_cast<std::uintptr_t>(connection) * layout.connectionRecordStride;
                 std::uintptr_t targetArea = 0;
                 std::uint8_t targetEdge = 0;
-                if (!ReadValue(record, targetArea) || !ReadValue(record + 8, targetEdge)) {
+                if (!ReadValue(record + layout.connectionTargetAreaOffset, targetArea) ||
+                    !ReadValue(record + layout.connectionTargetEdgeOffset, targetEdge)) {
                     continue;
                 }
                 const auto found = areaIds.find(targetArea);

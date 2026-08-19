@@ -1,3 +1,5 @@
+#include "runtime_config.h"
+
 #include <Windows.h>
 #include <TlHelp32.h>
 #include <Unknwn.h>
@@ -91,14 +93,11 @@ std::uintptr_t FindRemoteModuleBase(DWORD processId, const wchar_t* moduleName) 
     return result;
 }
 
-void ProbeConVars(DWORD processId) {
-    constexpr std::uintptr_t kImageBase = 0x180000000ULL;
-    constexpr std::array<std::uintptr_t, 14> kAddresses{
-        0x1801318E0ULL, 0x1801318E8ULL, 0x1801318F0ULL, 0x1801318F8ULL,
-        0x180131900ULL, 0x180131908ULL, 0x180131910ULL,
-        0x1801319A0ULL, 0x1801319A8ULL, 0x1801319B0ULL, 0x1801319B8ULL,
-        0x1801319C0ULL, 0x1801319C8ULL, 0x1801319D0ULL,
-    };
+void ProbeConVars(DWORD processId, const hammer_nav::HammerLayout& layout) {
+    const std::array<std::pair<const wchar_t*, std::uint64_t>, 2> addresses{{
+        {L"nav_gen_island_removal", layout.islandRemovalRegistrarRva},
+        {L"nav_gen_island_removal_all_hulls", layout.islandRemovalAllHullsRegistrarRva},
+    }};
     const auto moduleBase = FindRemoteModuleBase(processId, L"navsystem.dll");
     HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, processId);
     std::wcout << L"navsystem_base=0x" << std::hex << moduleBase << std::dec << L"\n";
@@ -107,23 +106,26 @@ void ProbeConVars(DWORD processId) {
         if (process) CloseHandle(process);
         return;
     }
-    for (const auto idaAddress : kAddresses) {
-        const auto address = moduleBase + (idaAddress - kImageBase);
+    for (const auto& [name, rva] : addresses) {
+        const auto address = moduleBase + rva;
         std::uintptr_t value = 0;
         SIZE_T bytesRead = 0;
         const bool ok = ReadProcessMemory(process, reinterpret_cast<const void*>(address),
                                           &value, sizeof(value), &bytesRead) != FALSE &&
                         bytesRead == sizeof(value);
-        std::wcout << L"ida=0x" << std::hex << idaAddress << L" runtime=0x" << address
+        std::wcout << L"name=" << name << L" rva=0x" << std::hex << rva
+                   << L" runtime=0x" << address
                    << L" qword=" << (ok ? L"0x" : L"<read-failed>")
                    << (ok ? value : 0) << std::dec;
         if (ok && value != 0) {
             unsigned char first = 0xFF;
-            unsigned char plus58 = 0xFF;
+            unsigned char valueByte = 0xFF;
             ReadProcessMemory(process, reinterpret_cast<const void*>(value), &first, 1, nullptr);
-            ReadProcessMemory(process, reinterpret_cast<const void*>(value + 0x58), &plus58, 1, nullptr);
+            ReadProcessMemory(process,
+                reinterpret_cast<const void*>(value + layout.conVarValueOffset),
+                &valueByte, 1, nullptr);
             std::wcout << L" pointee_byte0=" << static_cast<unsigned int>(first)
-                       << L" pointee_byte58=" << static_cast<unsigned int>(plus58);
+                       << L" value_byte=" << static_cast<unsigned int>(valueByte);
         }
         std::wcout << L"\n";
     }
@@ -134,15 +136,23 @@ void ProbeConVars(DWORD processId) {
 
 int wmain(int argc, wchar_t** argv) {
     const bool listAllWindows = argc == 2 && std::wstring(argv[1]) == L"--all-windows";
-    const bool probeConVars = argc == 3 && std::wstring(argv[1]) == L"--convars";
+    const bool probeConVars = argc == 5 && std::wstring(argv[1]) == L"--convars" &&
+                              std::wstring(argv[3]) == L"--config";
     if (!listAllWindows && !probeConVars &&
         (argc != 3 || std::wstring(argv[1]) != L"--pid")) {
-        std::wcerr << L"Usage: HammerNavUiProbe --pid <pid> | --convars <pid> | --all-windows\n";
+        std::wcerr << L"Usage: HammerNavUiProbe --pid <pid> | "
+                      L"--convars <pid> --config <ini> | --all-windows\n";
         return 2;
     }
     const DWORD processId = listAllWindows ? 0 : std::wcstoul(argv[2], nullptr, 10);
     if (probeConVars) {
-        ProbeConVars(processId);
+        hammer_nav::RuntimeLayout layout{};
+        std::string error;
+        if (!hammer_nav::LoadRuntimeLayout(argv[4], layout, error)) {
+            std::cerr << "Failed to load runtime configuration: " << error << "\n";
+            return 2;
+        }
+        ProbeConVars(processId, layout.hammer);
         return 0;
     }
     WindowList list{processId};

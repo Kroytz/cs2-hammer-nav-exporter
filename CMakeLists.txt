@@ -20,12 +20,16 @@ target_compile_definitions(HammerNavExport PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 add_executable(HammerNavInjector
   src/injector.cpp
+  src/runtime_config.cpp
 )
+target_include_directories(HammerNavInjector PRIVATE src)
 target_compile_definitions(HammerNavInjector PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 
 add_executable(HammerNavUiProbe
   src/ui_probe.cpp
+  src/runtime_config.cpp
 )
+target_include_directories(HammerNavUiProbe PRIVATE src)
 target_compile_definitions(HammerNavUiProbe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_link_libraries(HammerNavUiProbe PRIVATE ole32 oleaut32)
 
@@ -38,3 +42,12 @@ target_compile_definitions(HammerNavExportTests PRIVATE WIN32_LEAN_AND_MEAN NOMI
 
 enable_testing()
 add_test(NAME synthetic_nav_export COMMAND HammerNavExportTests)
+
+add_executable(HammerNavConfigTests
+  tests/runtime_config_tests.cpp
+  src/runtime_config.cpp
+)
+target_include_directories(HammerNavConfigTests PRIVATE src)
+target_compile_definitions(HammerNavConfigTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+add_test(NAME runtime_config_load COMMAND HammerNavConfigTests
+  "${CMAKE_CURRENT_SOURCE_DIR}/config/cs2-build.ini")
