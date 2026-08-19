@@ -15,7 +15,8 @@ Hash these exact files and update `[Build]`:
 ```powershell
 Get-FileHash -Algorithm SHA256 `
   "<cs2>\game\bin\win64\tools\hammer.dll", `
-  "<cs2>\game\bin\win64\navsystem.dll"
+  "<cs2>\game\bin\win64\navsystem.dll", `
+  "<cs2>\game\bin\win64\resourcecompiler.dll"
 ```
 
 Open the same files in IDA. Record each database image base exactly as IDA shows
@@ -76,13 +77,29 @@ Recover every `[Preview]` offset from the code that reads/writes these structure
 or from repeated live observations. Do not change only the header offsets while
 leaving area, polygon, or connection offsets unverified.
 
-## 5. Validation matrix
+## 5. Recover the official NAV writer
+
+Search `resourcecompiler.dll` for the `SaveNavMeshToBuffer:` diagnostic and the
+immediate NAV magic `0xFEEDFACE`. The writer must begin by writing the magic and
+current file version, then serialize the same `CNavMesh` area count and pointer
+array used by the preview extractor. Confirm its caller is the map NAV output
+path rather than a debug-only mesh exporter.
+
+Record the function's IDA VA as
+`[ResourceCompiler] save_nav_mesh_to_buffer_va`. The current writer emits NAV
+version 36 and depends on `tier0.dll`'s `CUtlBuffer` constructor,
+`WriteToFile`, `DetachMemory`, and `MemAlloc_FreeFunc` exports. If any of those
+exports or the writer signature changes, update the native bridge rather than
+changing only the address.
+
+## 6. Validation matrix
 
 After updating a profile:
 
 1. Run `-PlanOnly`; hashes and the selected profile must match.
 2. Run the native CTest synthetic extractor test.
-3. Generate the 129-area seedless test map and confirm exact area count.
+3. Generate the 129-area seedless test map, confirm exact area count, and parse
+   the emitted `.nav` with the current Source 2 Viewer CLI.
 4. Generate a larger known map and compare area count, finite vertices,
    connections, components, and isolated-area statistics with the previous build.
 5. Verify failed runs restore both island-removal ConVars and the document

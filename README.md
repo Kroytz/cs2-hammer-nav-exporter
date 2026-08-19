@@ -1,7 +1,8 @@
 # CS2 Hammer Nav Exporter
 
 Windows tooling that automates Hammer's **Nav Mesh Editing** preview workflow and
-exports the generated navigation polygons to an unofficial JSON format.
+exports the generated mesh as a stock Source 2 `.nav` file. An unofficial JSON
+representation remains available as an opt-in diagnostic/interchange format.
 
 The project accepts either an editable Source 2 `.vmap` or a Workshop/map `.vpk`.
 For VPK input it can use ValveResourceFormat (VRF) to recover the VMap and its
@@ -10,9 +11,10 @@ edited in place.
 
 > [!WARNING]
 > This is reverse-engineered, version-specific tooling. It injects a DLL into the
-> Hammer `cs2.exe` process and calls internal functions from `hammer.dll` and
-> `navsystem.dll`. A CS2 update can invalidate the verified addresses. The wrapper
-> refuses unknown binary hashes unless `-AllowUnverifiedBuild` is supplied.
+> Hammer `cs2.exe` process and calls internal functions from `hammer.dll`,
+> `navsystem.dll`, and `resourcecompiler.dll`. A CS2 update can invalidate the
+> verified addresses. The wrapper refuses unknown binary hashes unless
+> `-AllowUnverifiedBuild` is supplied.
 
 This project is not affiliated with or endorsed by Valve Corporation.
 
@@ -24,9 +26,11 @@ The current runtime profile is stored in `config\cs2-build.ini` and verified for
 | --- | --- |
 | `hammer.dll` | `58AAA74D4F435BB6D377BE357E6FC5DBCBEB1F36535B8DA2D73EA3C3115BCFF9` |
 | `navsystem.dll` | `A2D67F23FB2A4606E81F7B0720717DED0E2E8694F6EF14B5E94D4E6C87B2F586` |
+| `resourcecompiler.dll` | `E253C438DD623651F8F0634DC65267E978388D25E8CF6379292D0A9B89A6F590` |
 
 Validated cases include a seedless 129-area test map, a 1,086-area map, and
-two-stage extraction of the Workshop package for `ze_ffxii_westersand_v8`.
+two-stage extraction of the Workshop package for `ze_ffxii_westersand_v8`. The
+129-area output was independently parsed as NAV version 36 by Source 2 Viewer.
 
 ## Requirements
 
@@ -98,7 +102,8 @@ optional VRF CLI dependency.
 
 Use `-PlanOnly` to inspect all paths, dependency detection, runtime profile, and module hashes
 without writing, launching Hammer, or injecting. Use `-ExtractOnly` with the VPK
-wrapper to stop after VMap recovery.
+wrapper to stop after VMap recovery. Add `-ExportJson` to either pipeline when
+the optional repaired JSON representation is also needed.
 
 ## VPK workflow
 
@@ -123,20 +128,25 @@ more time and disk space.
 The default output directory is `nav-output` next to the input VMap. Important
 files are:
 
-- `<map>.nav-preview.raw.json`: direct in-process preview extraction
-- `<map>.nav.json`: repaired geometric adjacency, intended for consumers
-- `<map>.nav.summary.json`: validation and connectivity statistics
+- `<map>.nav`: official Source 2 NAV written by the game's version-36 serializer
+- `<map>.nav.summary.json`: run metadata, binary hashes, and NAV header validation
 - `<map>.generation.log`, `<map>.status.log`, `<map>.export.log`: diagnostics
 
-Each exported area contains its ID, polygon index, flags, center, vertices, and
+The native exporter passes Hammer's generated `CNavMesh` to the serializer in
+`resourcecompiler.dll`, so the primary output preserves the engine's current NAV
+layout instead of reimplementing it. The wrapper validates the `0xFEEDFACE`
+header and supported version range before reporting success.
+
+With `-ExportJson`, two additional files are produced:
+
+- `<map>.nav-preview.raw.json`: direct in-process preview extraction
+- `<map>.nav.json`: repaired geometric adjacency for custom consumers
+
+Each JSON area contains its ID, polygon index, flags, center, vertices, and
 connections. The repair stage reconstructs reverse/geometric adjacency and checks
 for invalid targets, non-finite coordinates, isolated areas, and connected
-components.
-
-The JSON format is intentionally unofficial. Stock CS2 does not load it directly;
-a custom game-side loader is required. It does not currently preserve every
-official `.nav` feature, including ladders, off-mesh links, places, and all
-per-hull metadata.
+components. This JSON is intentionally unofficial and stock CS2 does not load it
+directly; it also does not preserve every official `.nav` feature.
 
 With no walkable seed, the automation temporarily disables island removal so all
 walkable islands remain in the preview. Consumers should filter components using
@@ -145,8 +155,8 @@ spawn reachability, area, or map-specific bounds.
 ## Project layout
 
 ```text
-src/        Native injector, Hammer automation DLL, and JSON extractor
-tests/      Synthetic memory-layout and JSON export test
+src/        Native injector, Hammer automation DLL, official writer bridge, and JSON extractor
+tests/      Synthetic memory-layout, JSON export, and runtime-profile tests
 tools/      End-to-end PowerShell and drag-and-drop entry points
 tools/bin/  Local/release binaries and optional VRF CLI (not committed)
 config/     Runtime addresses, layouts, hashes, and update instructions

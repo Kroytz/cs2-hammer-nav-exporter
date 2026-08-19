@@ -13,6 +13,7 @@ endif()
 add_library(HammerNavExport SHARED
   src/exporter_dll.cpp
   src/nav_extract.cpp
+  src/official_nav.cpp
 )
 set_target_properties(HammerNavExport PROPERTIES OUTPUT_NAME "HammerNavAutomationV16")
 target_include_directories(HammerNavExport PRIVATE src)

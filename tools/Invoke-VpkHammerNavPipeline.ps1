@@ -19,6 +19,7 @@ param(
     [bool]$ForceClose = $true,
     [switch]$AllowUnverifiedBuild,
     [switch]$AllowInjection,
+    [switch]$ExportJson,
     [switch]$SkipSource2ViewerDownload,
     [switch]$PlanOnly
 )
@@ -280,6 +281,7 @@ if ($PlanOnly) {
         map_pattern = $MapPattern
         full_vpk_decompile = [bool]$FullVpkDecompile
         extract_only = [bool]$ExtractOnly
+        export_json = [bool]$ExportJson
         threads = $Threads
         output_directory = $OutputDirectory
         supports_nested_vpk = $true
@@ -402,6 +404,7 @@ $pipelineArguments = @{
     AllowInjection = $true
 }
 $pipelineArguments.ConfigPath = $ConfigPath
+if ($ExportJson) { $pipelineArguments.ExportJson = $true }
 if ($KeepHammerOpen) { $pipelineArguments.KeepHammerOpen = $true }
 if ($AllowUnverifiedBuild) { $pipelineArguments.AllowUnverifiedBuild = $true }
 & $VMapPipeline @pipelineArguments

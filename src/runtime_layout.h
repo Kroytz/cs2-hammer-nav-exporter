@@ -5,7 +5,7 @@
 
 namespace hammer_nav {
 
-inline constexpr std::uint32_t kRuntimeLayoutVersion = 1;
+inline constexpr std::uint32_t kRuntimeLayoutVersion = 2;
 
 struct HammerLayout {
     std::array<std::uint64_t, 5> toolVtableRvas{};
@@ -52,11 +52,16 @@ struct PreviewLayout {
     std::uint32_t connectionTargetEdgeOffset{};
 };
 
+struct OfficialNavLayout {
+    std::uint64_t saveNavMeshToBufferRva{};
+};
+
 struct RuntimeLayout {
     std::uint32_t size = sizeof(RuntimeLayout);
     std::uint32_t version = kRuntimeLayoutVersion;
     HammerLayout hammer{};
     PreviewLayout preview{};
+    OfficialNavLayout officialNav{};
 };
 
 } // namespace hammer_nav

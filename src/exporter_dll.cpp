@@ -1,5 +1,6 @@
 #include "export_protocol.h"
 #include "nav_extract.h"
+#include "official_nav.h"
 
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -810,7 +811,8 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavExportStart(void* paramet
     if (request.size != sizeof(ExportRequest) || request.version != kProtocolVersion ||
         request.outputPath[0] == L'\0' || request.expectedAreaCount == 0 ||
         request.layout.size != sizeof(RuntimeLayout) ||
-        request.layout.version != kRuntimeLayoutVersion) {
+        request.layout.version != kRuntimeLayoutVersion ||
+        ((request.options & kExportJson) != 0 && request.jsonOutputPath[0] == L'\0')) {
         return static_cast<DWORD>(ExportResult::InvalidRequest);
     }
 
@@ -825,17 +827,28 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavExportStart(void* paramet
             return static_cast<DWORD>(ExportResult::PreviewNotFound);
         }
 
-        NavPreview preview;
         std::string error;
+        if (!WriteOfficialNav(header, request.layout.officialNav,
+                              std::filesystem::path(request.outputPath), error)) {
+            AppendLog(request.logPath, error);
+            return static_cast<DWORD>(ExportResult::OfficialWriteFailed);
+        }
+        AppendLog(request.logPath, "official NAV export completed");
+
+        if ((request.options & kExportJson) == 0) {
+            return static_cast<DWORD>(ExportResult::Success);
+        }
+
+        NavPreview preview;
         if (!ExtractPreview(header, options, preview, error)) {
             AppendLog(request.logPath, error);
             return static_cast<DWORD>(ExportResult::ExtractionFailed);
         }
-        if (!WritePreviewJson(std::filesystem::path(request.outputPath), preview, error)) {
+        if (!WritePreviewJson(std::filesystem::path(request.jsonOutputPath), preview, error)) {
             AppendLog(request.logPath, error);
-            return static_cast<DWORD>(ExportResult::WriteFailed);
+            return static_cast<DWORD>(ExportResult::JsonWriteFailed);
         }
-        AppendLog(request.logPath, "export completed with " +
+        AppendLog(request.logPath, "optional JSON export completed with " +
                                    std::to_string(preview.areas.size()) + " areas");
         return static_cast<DWORD>(ExportResult::Success);
     } catch (const std::exception& exception) {

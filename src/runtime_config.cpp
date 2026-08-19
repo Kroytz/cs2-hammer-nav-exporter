@@ -52,6 +52,10 @@ bool ValidateLayout(const RuntimeLayout& layout, std::string& error) {
         error = "one or more required preview-layout offsets are zero";
         return false;
     }
+    if (layout.officialNav.saveNavMeshToBufferRva == 0) {
+        error = "official NAV writer RVA is zero";
+        return false;
+    }
     return true;
 }
 
@@ -67,8 +71,11 @@ bool LoadRuntimeLayout(const std::filesystem::path& path, RuntimeLayout& layout,
 
     std::uint64_t hammerImageBase = 0;
     std::uint64_t navSystemImageBase = 0;
+    std::uint64_t resourceCompilerImageBase = 0;
     if (!ReadUnsigned(path, L"Build", L"hammer_ida_image_base", hammerImageBase, error) ||
-        !ReadUnsigned(path, L"Build", L"navsystem_ida_image_base", navSystemImageBase, error)) {
+        !ReadUnsigned(path, L"Build", L"navsystem_ida_image_base", navSystemImageBase, error) ||
+        !ReadUnsigned(path, L"Build", L"resourcecompiler_ida_image_base",
+                      resourceCompilerImageBase, error)) {
         return false;
     }
     auto readRva = [&](const wchar_t* section, const wchar_t* key,
@@ -150,6 +157,11 @@ bool LoadRuntimeLayout(const std::filesystem::path& path, RuntimeLayout& layout,
     READ_VALUE(L"Preview", L"connection_record_stride", layout.preview.connectionRecordStride)
     READ_VALUE(L"Preview", L"connection_target_area_offset", layout.preview.connectionTargetAreaOffset)
     READ_VALUE(L"Preview", L"connection_target_edge_offset", layout.preview.connectionTargetEdgeOffset)
+
+    if (!readRva(L"ResourceCompiler", L"save_nav_mesh_to_buffer_va",
+                 resourceCompilerImageBase, layout.officialNav.saveNavMeshToBufferRva)) {
+        return false;
+    }
 
 #undef READ_VALUE
 

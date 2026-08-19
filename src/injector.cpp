@@ -74,7 +74,8 @@ void PrintUsage() {
         << L"This loader is inert unless both --inject and --allow-injection are supplied.\n"
         << L"Usage:\n"
         << L"  HammerNavInjector --inject --allow-injection --pid <pid> --dll <path> --config <ini>\n"
-        << L"    --out <json path> [--log <log path>] --expected-areas <count>\n"
+        << L"    --out <nav path> [--json <optional json path>] [--log <log path>]\n"
+        << L"    --expected-areas <count>\n"
         << L"  HammerNavInjector --inject --allow-injection --generate-only --pid <pid>\n"
         << L"    --dll <path> --config <ini> --log <log path>\n"
         << L"  HammerNavInjector --inject --allow-injection --probe-actions --pid <pid>\n"
@@ -99,6 +100,7 @@ int wmain(int argc, wchar_t** argv) {
     std::filesystem::path dllPath;
     std::filesystem::path configPath;
     std::filesystem::path outputPath;
+    std::filesystem::path jsonOutputPath;
     std::filesystem::path logPath;
 
     for (int index = 1; index < argc; ++index) {
@@ -120,6 +122,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (argument == L"--dll") dllPath = requireValue(L"--dll");
         else if (argument == L"--config") configPath = requireValue(L"--config");
         else if (argument == L"--out") outputPath = requireValue(L"--out");
+        else if (argument == L"--json") jsonOutputPath = requireValue(L"--json");
         else if (argument == L"--log") logPath = requireValue(L"--log");
         else if (argument == L"--expected-areas") expectedAreas = std::stoul(requireValue(L"--expected-areas"));
         else { std::wcerr << L"Unknown argument: " << argument << L"\n"; return 2; }
@@ -149,6 +152,7 @@ int wmain(int argc, wchar_t** argv) {
     dllPath = std::filesystem::absolute(dllPath);
     configPath = std::filesystem::absolute(configPath);
     if (!outputPath.empty()) outputPath = std::filesystem::absolute(outputPath);
+    if (!jsonOutputPath.empty()) jsonOutputPath = std::filesystem::absolute(jsonOutputPath);
     if (logPath.empty()) logPath = outputPath.wstring() + L".log";
     else logPath = std::filesystem::absolute(logPath);
     if (!std::filesystem::is_regular_file(dllPath)) {
@@ -218,7 +222,11 @@ int wmain(int argc, wchar_t** argv) {
         hammer_nav::ExportRequest request{};
         request.expectedAreaCount = expectedAreas;
         request.layout = runtimeLayout;
+        if (!jsonOutputPath.empty()) request.options |= hammer_nav::kExportJson;
         wcsncpy_s(request.outputPath, outputPath.c_str(), _TRUNCATE);
+        if (!jsonOutputPath.empty()) {
+            wcsncpy_s(request.jsonOutputPath, jsonOutputPath.c_str(), _TRUNCATE);
+        }
         wcsncpy_s(request.logPath, logPath.c_str(), _TRUNCATE);
         const auto* begin = reinterpret_cast<const std::byte*>(&request);
         requestBytes.assign(begin, begin + sizeof(request));
@@ -260,6 +268,11 @@ int wmain(int argc, wchar_t** argv) {
     else if (probeStatus) std::wcout << L"Qt status probe completed.\n";
     else if (openNavigation) std::wcout << L"Qt Navigation click completed.\n";
     else if (generateOnly) std::wcout << L"Generation call completed.\n";
-    else std::wcout << L"Export completed: " << outputPath << L"\n";
+    else {
+        std::wcout << L"Official NAV export completed: " << outputPath << L"\n";
+        if (!jsonOutputPath.empty()) {
+            std::wcout << L"Optional JSON export completed: " << jsonOutputPath << L"\n";
+        }
+    }
     return 0;
 }

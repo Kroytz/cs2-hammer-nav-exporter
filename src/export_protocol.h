@@ -7,16 +7,18 @@
 
 namespace hammer_nav {
 
-inline constexpr std::uint32_t kProtocolVersion = 2;
+inline constexpr std::uint32_t kProtocolVersion = 3;
 inline constexpr std::size_t kPathCapacity = 1024;
+inline constexpr std::uint32_t kExportJson = 1U;
 
 struct ExportRequest {
     std::uint32_t size = sizeof(ExportRequest);
     std::uint32_t version = kProtocolVersion;
     std::uint32_t expectedAreaCount = 0;
-    std::uint32_t reserved = 0;
+    std::uint32_t options = 0;
     RuntimeLayout layout{};
     wchar_t outputPath[kPathCapacity]{};
+    wchar_t jsonOutputPath[kPathCapacity]{};
     wchar_t logPath[kPathCapacity]{};
 };
 
@@ -33,9 +35,10 @@ enum class ExportResult : std::uint32_t {
     Success = 0,
     InvalidRequest = 1,
     PreviewNotFound = 2,
-    ExtractionFailed = 3,
-    WriteFailed = 4,
-    InternalError = 5,
+    OfficialWriteFailed = 3,
+    ExtractionFailed = 4,
+    JsonWriteFailed = 5,
+    InternalError = 6,
 };
 
 enum class GenerateResult : std::uint32_t {

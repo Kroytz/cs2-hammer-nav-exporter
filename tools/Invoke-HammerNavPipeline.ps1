@@ -20,6 +20,7 @@ param(
     [bool]$ForceClose = $true,
     [switch]$AllowUnverifiedBuild,
     [switch]$AllowInjection,
+    [switch]$ExportJson,
     [switch]$PlanOnly
 )
 
@@ -70,6 +71,7 @@ function Wait-HammerReady {
         try { $moduleNames = @($current.Modules | ForEach-Object ModuleName) } catch { $moduleNames = @() }
         $modulesReady = $moduleNames -contains 'hammer.dll' -and
             $moduleNames -contains 'navsystem.dll' -and
+            $moduleNames -contains 'resourcecompiler.dll' -and
             $moduleNames -contains 'Qt5Widgets.dll'
         if ($current.Responding -and $modulesReady) {
             if ($null -eq $stableSince) {
@@ -169,6 +171,25 @@ function Validate-NavJson {
     }
 }
 
+function Read-OfficialNavHeader {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+        [IO.FileShare]::ReadWrite)
+    try {
+        $reader = [IO.BinaryReader]::new($stream)
+        $magic = $reader.ReadUInt32()
+        $version = $reader.ReadUInt32()
+        $subVersion = $reader.ReadUInt32()
+        if ($magic.ToString('X8') -ne 'FEEDFACE') {
+            throw "Invalid NAV magic in ${Path}: 0x$($magic.ToString('X8'))"
+        }
+        if ($version -lt 30 -or $version -gt 36) { throw "Unsupported NAV version $version in $Path" }
+        return [pscustomobject]@{ magic = '0xFEEDFACE'; version = $version; sub_version = $subVersion }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 $VMapPath = Resolve-FullPath -Path $VMapPath -MustExist
 if ([IO.Path]::GetExtension($VMapPath) -ine '.vmap') { throw "Input must be a .vmap file: $VMapPath" }
 $Cs2Root = Resolve-FullPath -Path $Cs2Root -MustExist
@@ -178,7 +199,7 @@ if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
 }
 $script:ConfigPath = Resolve-FullPath -Path $ConfigPath -MustExist
 $runtimeProfile = Read-IniFile -Path $script:ConfigPath
-foreach ($requiredKey in @('profile_name', 'hammer_sha256', 'navsystem_sha256')) {
+foreach ($requiredKey in @('profile_name', 'hammer_sha256', 'navsystem_sha256', 'resourcecompiler_sha256')) {
     if (-not $runtimeProfile.Build.ContainsKey($requiredKey) -or
         [string]::IsNullOrWhiteSpace($runtimeProfile.Build[$requiredKey])) {
         throw "Runtime configuration is missing [Build] $requiredKey`: $($script:ConfigPath)"
@@ -186,6 +207,7 @@ foreach ($requiredKey in @('profile_name', 'hammer_sha256', 'navsystem_sha256'))
 }
 $ExpectedHammerSha256 = $runtimeProfile.Build.hammer_sha256.ToUpperInvariant()
 $ExpectedNavSystemSha256 = $runtimeProfile.Build.navsystem_sha256.ToUpperInvariant()
+$ExpectedResourceCompilerSha256 = $runtimeProfile.Build.resourcecompiler_sha256.ToUpperInvariant()
 $BundledBin = Join-Path $PSScriptRoot 'bin'
 $binaryDirectories = @(
     $BundledBin,
@@ -213,7 +235,9 @@ $RepairScript = Join-Path $PSScriptRoot 'Repair-HammerNavJson.ps1'
 $Cs2Exe = Join-Path $Cs2Root 'game\bin\win64\cs2.exe'
 $HammerDll = Join-Path $Cs2Root 'game\bin\win64\tools\hammer.dll'
 $NavSystemDll = Join-Path $Cs2Root 'game\bin\win64\navsystem.dll'
-foreach ($required in @($InjectorPath, $AutomationDll, $RepairScript, $Cs2Exe, $HammerDll, $NavSystemDll)) {
+$ResourceCompilerDll = Join-Path $Cs2Root 'game\bin\win64\resourcecompiler.dll'
+foreach ($required in @($InjectorPath, $AutomationDll, $RepairScript, $Cs2Exe, $HammerDll,
+        $NavSystemDll, $ResourceCompilerDll)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Required file is missing: $required" }
 }
 
@@ -228,6 +252,7 @@ $GameAddonRoot = Join-Path $Cs2Root "game\csgo_addons\$AddonName"
 $TargetMapsRoot = Join-Path $ContentAddonRoot 'maps'
 $TargetVMap = Join-Path $TargetMapsRoot $MapFileName
 $AssetPath = "maps/$MapFileName"
+$OfficialNav = Join-Path $OutputDirectory "$MapBaseName.nav"
 $RawJson = Join-Path $OutputDirectory "$MapBaseName.nav-preview.raw.json"
 $UsableJson = Join-Path $OutputDirectory "$MapBaseName.nav.json"
 $SummaryJson = Join-Path $OutputDirectory "$MapBaseName.nav.summary.json"
@@ -250,25 +275,30 @@ if ($null -ne $DependencyDirectory -and $DependencyDirectory.Count -gt 0) {
 
 $HammerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $HammerDll).Hash
 $NavSystemHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $NavSystemDll).Hash
+$ResourceCompilerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ResourceCompilerDll).Hash
 $plan = [ordered]@{
     input_vmap = $VMapPath
     input_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $VMapPath).Hash
     addon = $AddonName
     target_vmap = $TargetVMap
     dependencies = @($autoDependencies)
-    output_json = $UsableJson
+    output_nav = $OfficialNav
+    export_json = [bool]$ExportJson
+    output_json = if ($ExportJson) { $UsableJson } else { $null }
     runtime_profile = $runtimeProfile.Build.profile_name
     runtime_config = $script:ConfigPath
     hammer_sha256 = $HammerHash
     navsystem_sha256 = $NavSystemHash
+    resourcecompiler_sha256 = $ResourceCompilerHash
 }
 if ($PlanOnly) { [pscustomobject]$plan | Format-List; return }
 if (-not $AllowInjection) {
     throw 'Pass -AllowInjection to acknowledge that the pipeline injects the version-matched automation DLL into Hammer.'
 }
 if (-not $AllowUnverifiedBuild -and
-    ($HammerHash -ne $ExpectedHammerSha256 -or $NavSystemHash -ne $ExpectedNavSystemSha256)) {
-    throw "CS2 binary hashes do not match the verified build. Re-analyze offsets or explicitly pass -AllowUnverifiedBuild. hammer=$HammerHash navsystem=$NavSystemHash"
+    ($HammerHash -ne $ExpectedHammerSha256 -or $NavSystemHash -ne $ExpectedNavSystemSha256 -or
+     $ResourceCompilerHash -ne $ExpectedResourceCompilerSha256)) {
+    throw "CS2 binary hashes do not match the verified build. Re-analyze offsets or explicitly pass -AllowUnverifiedBuild. hammer=$HammerHash navsystem=$NavSystemHash resourcecompiler=$ResourceCompilerHash"
 }
 $existingCs2 = @(Get-Process -Name cs2 -ErrorAction SilentlyContinue)
 if ($existingCs2.Count -gt 0) {
@@ -330,15 +360,20 @@ try {
     if ($AreaCount -le 0) { throw "Hammer generated $AreaCount areas; refusing to export an empty preview." }
     Write-Host "Hammer generated $AreaCount areas."
 
-    $exportExit = Invoke-Injector @('--inject', '--allow-injection', '--pid', "$($HammerProcess.Id)",
+    $exportArguments = @('--inject', '--allow-injection', '--pid', "$($HammerProcess.Id)",
         '--dll', $AutomationDll, '--config', $script:ConfigPath,
-        '--out', $RawJson, '--log', $ExportLog,
-        '--expected-areas', "$AreaCount")
+        '--out', $OfficialNav, '--log', $ExportLog, '--expected-areas', "$AreaCount")
+    if ($ExportJson) { $exportArguments += @('--json', $RawJson) }
+    $exportExit = Invoke-Injector -Arguments $exportArguments
     if ($exportExit -ne 0) { throw "Export failed with exit code $exportExit. See $ExportLog" }
-    & $RepairScript -InputPath $RawJson -OutputPath $UsableJson | Out-Host
-    $validation = Validate-NavJson -JsonPath $UsableJson -ExpectedAreas $AreaCount
+    $navHeader = Read-OfficialNavHeader -Path $OfficialNav
+    $validation = $null
+    if ($ExportJson) {
+        & $RepairScript -InputPath $RawJson -OutputPath $UsableJson | Out-Host
+        $validation = Validate-NavJson -JsonPath $UsableJson -ExpectedAreas $AreaCount
+    }
     $summary = [ordered]@{
-        format = 'hammer-nav-pipeline-summary-v1'
+        format = 'hammer-nav-pipeline-summary-v2'
         generated_at = [DateTime]::UtcNow.ToString('o')
         input_vmap = $VMapPath
         input_sha256 = $plan.input_sha256
@@ -347,10 +382,16 @@ try {
         runtime_config = $script:ConfigPath
         hammer_sha256 = $HammerHash
         navsystem_sha256 = $NavSystemHash
-        raw_json = $RawJson
-        usable_json = $UsableJson
-        usable_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $UsableJson).Hash
-        validation = $validation
+        resourcecompiler_sha256 = $ResourceCompilerHash
+        official_nav = $OfficialNav
+        official_nav_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $OfficialNav).Hash
+        official_nav_header = $navHeader
+        raw_json = if ($ExportJson) { $RawJson } else { $null }
+        usable_json = if ($ExportJson) { $UsableJson } else { $null }
+        usable_json_sha256 = if ($ExportJson) {
+            (Get-FileHash -Algorithm SHA256 -LiteralPath $UsableJson).Hash
+        } else { $null }
+        json_validation = $validation
     }
     $summaryText = $summary | ConvertTo-Json -Depth 6
     [IO.File]::WriteAllText($SummaryJson, $summaryText + [Environment]::NewLine,
@@ -358,9 +399,11 @@ try {
     $Succeeded = $true
     Write-Host ''
     Write-Host 'Hammer Nav pipeline completed successfully.' -ForegroundColor Green
-    Write-Host "Usable JSON: $UsableJson"
+    Write-Host "Official NAV: $OfficialNav"
+    if ($ExportJson) { Write-Host "Optional JSON: $UsableJson" }
     Write-Host "Summary:     $SummaryJson"
-    [pscustomobject]$validation | Format-List
+    $navHeader | Format-List
+    if ($ExportJson) { [pscustomobject]$validation | Format-List }
 } finally {
     if (-not $KeepHammerOpen) { Close-HammerProcess -Process $HammerProcess }
     if (-not $Succeeded) {
