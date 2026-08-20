@@ -1,0 +1,79 @@
+format_version: 1
+module: hammer.dll
+records:
+  Hammer.tool_document_offset:
+    ini_value: "240"
+    display_value: "0xF0"
+    kind: struct_offset
+    confidence: high
+    anchors: [CToolNavMeshPolyclip RTTI, CQToolNavMeshPolyclipUI RTTI]
+    recover:
+      - Follow xrefs to the nav-polyclip Activate, Deactivate, and target-mesh resolver functions.
+      - Identify the first qword load from the tool object that yields the current document.
+    current_evidence:
+      - mov rax,[rcx+0F0h] or equivalent appears independently in Activate, Deactivate, and target-mesh resolution.
+    accept:
+      - The qword is null or a readable document object and all later owner/state checks pass.
+  Hammer.ui_tool_offset:
+    ini_value: "96"
+    display_value: "0x60"
+    kind: struct_offset
+    confidence: high
+    anchors: [CQToolNavMeshPolyclipUI constructor]
+    recover:
+      - Find the UI constructor from RTTI/vtable xrefs and identify where its CToolNavMeshPolyclip argument is stored in the UI object.
+    current_evidence:
+      - Constructor near image VA 0x180275D50 contains mov [rbx+60h],r14, with r14 traced to the tool argument.
+    accept:
+      - The recovered pointer leads through tool_document_offset to the same document used by Activate.
+  Hammer.document_owner_offset:
+    ini_value: "312"
+    display_value: "0x138"
+    kind: struct_offset
+    confidence: high
+    anchors: [nav-polyclip Activate, nav-polyclip Deactivate, target-mesh resolver]
+    recover:
+      - After loading the current document at tool+0xF0, find the repeated qword load that yields the document owner/controller.
+    current_evidence:
+      - mov reg,[document+138h] appears in all three independent paths.
+    accept:
+      - owner+document_state_offset is readable and owner navigation-state accesses are consistent across paths.
+  Hammer.document_state_offset:
+    ini_value: "16"
+    display_value: "0x10"
+    kind: struct_offset
+    confidence: high
+    anchors: [nav-polyclip document owner access]
+    recover:
+      - Trace the address passed as the current document state after loading document+document_owner_offset.
+    current_evidence:
+      - lea reg,[owner+10h] in the Deactivate/target-resolution chain.
+    accept:
+      - The derived state address remains readable for the active document and changes with document lifecycle, not UI widget lifecycle.
+  Hammer.document_target_mesh_offset:
+    ini_value: "136"
+    display_value: "0x88"
+    kind: struct_offset
+    confidence: high
+    anchors: [nav-polyclip target-mesh resolver]
+    recover:
+      - In the resolver, follow the branch guarded by document_nav_editing_flag_offset and identify the qword returned/used as the target nav mesh.
+    current_evidence:
+      - mov rdi,[document+88h] in the resolver near image VA 0x180323DA0.
+    accept:
+      - The pointer is non-null only when a preview target exists and passes the preview header/mesh invariants.
+  Hammer.document_nav_editing_flag_offset:
+    ini_value: "2650"
+    display_value: "0xA5A"
+    kind: struct_offset
+    confidence: high
+    anchors: [nav-polyclip Activate, nav-polyclip Deactivate, target-mesh resolver]
+    recover:
+      - Find the byte set to one on Activate, cleared on Deactivate, and tested before target-mesh access.
+      - Require all three sites to use the same owner/document-derived base and byte displacement.
+    current_evidence:
+      - Activate near 0x180322560 writes byte ptr [rbx+0A5Ah],1.
+      - Deactivate near 0x180322CE0 writes byte ptr [rbx+0A5Ah],0.
+      - Resolver near 0x180323DA0 tests byte ptr [rdx+0A5Ah].
+    accept:
+      - Value is a writable boolean and the exporter restores its original byte on success and failure.

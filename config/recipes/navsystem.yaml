@@ -1,0 +1,112 @@
+format_version: 1
+module: navsystem.dll
+records:
+  NavSystem.convar_value_offset:
+    ini_value: "0x58"
+    kind: struct_offset
+    confidence: high
+    anchors: [Source 2 ConVar registration thunk, both configured ConVar use sites]
+    recover:
+      - Find each exact ConVar name, follow its registration thunk, and identify the live ConVar instance used after registration.
+      - In the accessor/use path, trace the byte read as the boolean value from the live instance; do not use the registrar object at live_pointer-8.
+    accept:
+      - Both ConVars expose a readable/writable boolean at instance+0x58, or the runtime's documented fallback pointee byte.
+      - Toggling and restoring it changes KeepAllIslands behavior and leaves the original value intact.
+  NavSystemSignatures.island_removal_pattern:
+    ini_value: "48 8B 05 ?? ?? ?? ?? 48 8B 40 08 44 38 38 75 26"
+    kind: global_signature
+    confidence: high
+    anchors: [ASCII nav_gen_island_removal, NavGenRunSpaceBuild]
+    recover:
+      - Find the exact name and follow registration and use xrefs into NavGenRunSpaceBuild.
+      - Select the fallback live-pointer load immediately followed by pointer+8 dereference, boolean compare, and the island-removal conditional branch.
+      - Wildcard only the RIP displacement and retain the distinguishing jne displacement bytes.
+    current_evidence:
+      - Unique match resolves to module RVA 0x1319C0 in the 2026-08-20 build.
+    accept:
+      - One executable-section match; decoded target is inside navsystem.dll and yields the live ConVar pointer.
+  NavSystemSignatures.island_removal_address_mode:
+    ini_value: "rip_relative32"
+    kind: signature_result_rule
+    confidence: high
+    derived_from: NavSystemSignatures.island_removal_pattern
+    recover:
+      - Decode the first instruction as 48 8B 05 disp32, whose effective address is RIP after the seven-byte instruction plus signed disp32.
+    accept:
+      - The decoded module address is the adjacent live-pointer global, not a callable function.
+  NavSystemSignatures.island_removal_displacement_offset:
+    ini_value: "3"
+    kind: signature_decode_parameter
+    confidence: high
+    derived_from: NavSystemSignatures.island_removal_pattern
+    recover:
+      - Count the REX, opcode, and ModRM bytes in 48 8B 05; disp32 begins at byte three.
+    accept:
+      - Reading a signed little-endian int32 at match+3 reproduces IDA's referenced global.
+  NavSystemSignatures.island_removal_instruction_end_offset:
+    ini_value: "7"
+    kind: signature_decode_parameter
+    confidence: high
+    derived_from: NavSystemSignatures.island_removal_pattern
+    recover:
+      - The encoding 48 8B 05 plus disp32 is seven bytes long; RIP is match+7.
+    accept:
+      - match+7+disp32 equals the IDA global address.
+  NavSystemSignatures.island_removal_result_offset:
+    ini_value: "0"
+    kind: signature_decode_parameter
+    confidence: high
+    derived_from: NavSystemSignatures.island_removal_pattern
+    recover:
+      - The RIP target already names the desired live-pointer global; no post-decode adjustment is needed.
+    accept:
+      - Adding zero resolves the pointer whose instance passes the +0x58 boolean validation.
+  NavSystemSignatures.island_removal_all_hulls_pattern:
+    ini_value: "48 8B 05 ?? ?? ?? ?? 48 8B 40 08 44 38 38 74 12"
+    kind: global_signature
+    confidence: high
+    anchors: [ASCII nav_gen_island_removal_all_hulls, CNavGenPolyProcessor::RunPolyClipPipeline]
+    recover:
+      - Find the exact name and follow registration and use xrefs into the polyclip pipeline.
+      - Select the fallback live-pointer load followed by pointer+8 dereference, boolean compare, and the all-hulls conditional branch.
+      - Wildcard only the RIP displacement and retain the distinguishing je displacement bytes.
+    current_evidence:
+      - Unique match resolves to module RVA 0x131900 in the 2026-08-20 build.
+    accept:
+      - One executable-section match; decoded target is inside navsystem.dll and yields the second live ConVar pointer.
+  NavSystemSignatures.island_removal_all_hulls_address_mode:
+    ini_value: "rip_relative32"
+    kind: signature_result_rule
+    confidence: high
+    derived_from: NavSystemSignatures.island_removal_all_hulls_pattern
+    recover:
+      - Decode the leading 48 8B 05 disp32 exactly as for island_removal.
+    accept:
+      - The decoded address is a data global inside navsystem.dll.
+  NavSystemSignatures.island_removal_all_hulls_displacement_offset:
+    ini_value: "3"
+    kind: signature_decode_parameter
+    confidence: high
+    derived_from: NavSystemSignatures.island_removal_all_hulls_pattern
+    recover:
+      - Count three opcode-prefix bytes before disp32 in 48 8B 05 disp32.
+    accept:
+      - match+3 reads the displacement IDA displays for the live-pointer global.
+  NavSystemSignatures.island_removal_all_hulls_instruction_end_offset:
+    ini_value: "7"
+    kind: signature_decode_parameter
+    confidence: high
+    derived_from: NavSystemSignatures.island_removal_all_hulls_pattern
+    recover:
+      - Use the seven-byte length of 48 8B 05 disp32.
+    accept:
+      - match+7+disp32 equals the IDA global address.
+  NavSystemSignatures.island_removal_all_hulls_result_offset:
+    ini_value: "0"
+    kind: signature_decode_parameter
+    confidence: high
+    derived_from: NavSystemSignatures.island_removal_all_hulls_pattern
+    recover:
+      - The decoded RIP target is already the desired global, so record zero.
+    accept:
+      - The resulting instance passes the shared convar_value_offset validation.

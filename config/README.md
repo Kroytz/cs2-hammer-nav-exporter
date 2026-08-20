@@ -1,5 +1,10 @@
 # Updating the CS2 runtime profile
 
+Every key in `cs2-build.ini` has a machine-checkable, per-key recovery record in
+`recipes/*.yaml`. Start with [RECOVERY.md](RECOVERY.md) for the repeatable IDA
+and live-process workflow ([中文](RECOVERY_ZH.md)). The `config_recipe_coverage` test rejects missing,
+extra, duplicate, or stale recipe values.
+
 `cs2-build.ini` contains the verified module hashes, runtime signatures, and
 object/preview layout offsets. The native binaries
 load this data at runtime; ordinary profile changes do not require recompilation.

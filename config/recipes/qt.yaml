@@ -1,0 +1,31 @@
+format_version: 1
+module: Qt5Core/Qt5Widgets container ABI
+records:
+  Qt.list_begin_offset:
+    ini_value: "8"
+    kind: container_offset
+    confidence: medium
+    anchors: [QApplication::topLevelWidgets, QObject::children, QListData]
+    recover:
+      - Break after either Qt API returns a QList of pointers and follow the list's shared-data pointer.
+      - Identify the first signed 32-bit index used to address the returned pointer array.
+    accept:
+      - begin is non-negative, begin is not greater than end, and data+begin*8 addresses the first expected QObject pointer.
+  Qt.list_end_offset:
+    ini_value: "12"
+    kind: container_offset
+    confidence: medium
+    anchors: [QApplication::topLevelWidgets, QObject::children, QListData]
+    recover:
+      - In the same iterator loop, identify the signed 32-bit exclusive-end index compared against begin/current.
+    accept:
+      - end-begin equals the observed QObject count, is bounded, and every traversed entry is readable.
+  Qt.list_data_offset:
+    ini_value: "16"
+    kind: container_offset
+    confidence: medium
+    anchors: [QApplication::topLevelWidgets, QObject::children, QListData]
+    recover:
+      - Trace the base used for pointer entries after begin/end are read; record the byte offset from the QList shared-data header to entry zero.
+    accept:
+      - Entries at data+16+(begin+i)*8 reproduce the same widgets/children returned by Qt, including the Navigation and Nav Preview controls.

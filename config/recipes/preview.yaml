@@ -1,0 +1,170 @@
+format_version: 1
+module: hammer.dll live Nav Preview objects
+shared_recovery:
+  header:
+    - Generate the deterministic 129-area preview and search committed writable memory for aligned uint32 value 129.
+    - For each occurrence, test the preceding aligned qword as an object vtable and nearby qwords as an area-pointer array.
+    - Repeat with a second map whose area count differs; retain only the object shape that moves with preview generation.
+  area:
+    - Treat the header array as an array of 64-bit area pointers and compare at least 16 evenly spaced areas.
+    - Identify fields by graph invariants, not by one plausible value.
+  mesh:
+    - For each non-negative area polygon index, locate a shared mesh whose polygon record yields three or four indices into a finite Vec3 array.
+  connections:
+    - Identify four edge slots per area; each non-null list contains records pointing to another member of the same area array.
+records:
+  Preview.header_area_count_offset:
+    ini_value: "8"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - Apply shared_recovery.header; subtract the candidate object's vtable-bearing base from the aligned UI area-count address.
+    accept:
+      - uint32 at header+8 equals the UI count on both maps and changes after regenerating a different preview.
+  Preview.header_area_array_offset:
+    ini_value: "16"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - Starting at the validated header, inspect aligned qwords following the count for a pointer to exactly count readable area pointers.
+    accept:
+      - Every entry is non-null; sampled entries satisfy stored-index, polygon, center, and mesh invariants.
+  Preview.area_polygon_index_offset:
+    ini_value: "8"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - Across sampled area objects, find the signed 32-bit field that selects a record in the common polygon-record array.
+      - Preserve -1 as the oriented/synthetic-area sentinel.
+    accept:
+      - Values are -1 or bounded indices; every non-negative value yields a 3- or 4-vertex polygon containing/near the area center.
+  Preview.area_center_offset:
+    ini_value: "24"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - Search sampled areas for three consecutive finite floats that fall inside the selected polygon's XY bounds and plausible Z range.
+      - Regenerate after moving/changing geometry and confirm the same member moves with the area.
+    accept:
+      - Vec3 values are finite world coordinates on both maps and correlate with the corresponding polygon vertices.
+  Preview.area_flags_offset:
+    ini_value: "64"
+    kind: struct_offset
+    confidence: medium
+    recover:
+      - Compare otherwise similar areas before and after applying one known nav markup/attribute and locate the stable 32-bit bitfield that changes.
+      - Confirm the same field is copied by the preview-to-nav serialization path in IDA.
+    accept:
+      - Unchanged areas keep identical values; marked areas change only expected bits; output agrees with Source 2 Viewer where exposed.
+  Preview.area_mesh_offset:
+    ini_value: "80"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - Find the aligned qword shared by many areas that owns both the Vec3 vertex array and fixed-stride polygon records selected by area_polygon_index_offset.
+    accept:
+      - mesh+configured mesh offsets produces valid geometry for every non-synthetic sampled area on both maps.
+  Preview.area_stored_index_offset:
+    ini_value: "100"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - For areaArray[i], scan bounded 32-bit members for a field equal to i across at least 16 evenly spaced indices and the final index.
+    accept:
+      - Equality holds for every area, not only the sample; regenerated previews restart at zero and remain contiguous.
+  Preview.area_connections_offset:
+    ini_value: "144"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - Scan the area tail for a run of edge-slot qwords where each non-null pointer is a connection list whose records target members of the same area array.
+    accept:
+      - Targets are internal to the area set, edge numbers are bounded, and most ordinary adjacent polygons produce reciprocal links.
+  Preview.area_connection_slot_stride:
+    ini_value: "8"
+    kind: array_stride
+    confidence: high
+    recover:
+      - Measure the byte distance between successive per-edge connection-list pointer loads in the area consumer loop.
+    accept:
+      - Four successive slots at area+144+edge*8 cover the polygon edges without overlapping pointer storage.
+  Preview.mesh_vertex_array_offset:
+    ini_value: "40"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - Within the shared mesh, find the aligned pointer indexed by polygon vertex indices with a 12-byte Vec3 stride.
+    accept:
+      - All referenced vertices are finite; each polygon has coherent non-degenerate geometry in world coordinates.
+  Preview.mesh_polygon_records_offset:
+    ini_value: "112"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - Within the same mesh, find the aligned pointer indexed by area_polygon_index_offset using a constant record stride.
+    accept:
+      - Every selected record has three or four valid indices into mesh_vertex_array_offset.
+  Preview.polygon_record_stride:
+    ini_value: "20"
+    kind: array_stride
+    confidence: high
+    recover:
+      - Compare addresses of consecutive polygon records selected by consecutive known polygon indices, then confirm the multiplier in IDA's record-address calculation.
+    accept:
+      - records+index*20 preserves four int32 index slots plus the trailing vertex-count byte for all polygons.
+  Preview.polygon_vertex_count_offset:
+    ini_value: "16"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - In each 20-byte polygon record, identify the byte after four possible int32 vertex indices that controls the polygon iteration bound.
+    accept:
+      - Value is exactly 3 or 4 for every indexed polygon used by the preview.
+  Preview.polygon_vertex_index_stride:
+    ini_value: "4"
+    kind: array_stride
+    confidence: high
+    recover:
+      - Confirm polygon vertex indices are signed 32-bit elements at record+vertex*4 in the geometry consumer.
+    accept:
+      - The first vertexCount elements are bounded indices and map to finite Vec3 values.
+  Preview.connection_count_offset:
+    ini_value: "0"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - At each non-null edge connection-list pointer, identify the leading uint32 used as the record-loop bound.
+    accept:
+      - Count is bounded by the exporter's maximum; zero lists yield no records and populated lists stay within readable memory.
+  Preview.connection_records_offset:
+    ini_value: "8"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - Trace the connection consumer from the count field to the first inline record; measure from the list base.
+    accept:
+      - list+8 is 8-byte aligned and record zero decodes to a valid target-area pointer and edge when count is non-zero.
+  Preview.connection_record_stride:
+    ini_value: "16"
+    kind: array_stride
+    confidence: high
+    recover:
+      - Measure consecutive inline record addresses in the connection loop and confirm the index scale/advance in disassembly.
+    accept:
+      - Each list+8+i*16 record stays readable and independently passes target pointer/edge checks.
+  Preview.connection_target_area_offset:
+    ini_value: "0"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - In a known connected edge record, identify the aligned qword whose value equals one pointer in header_area_array_offset.
+    accept:
+      - Every accepted target maps back to exactly one area index; external/random pointers are rejected.
+  Preview.connection_target_edge_offset:
+    ini_value: "8"
+    kind: struct_offset
+    confidence: high
+    recover:
+      - After the target-area qword, identify the byte used as the destination polygon edge number by the consumer.
+    accept:
+      - Value is below the target polygon's vertex count (or below four for a synthetic area) and reciprocal links use compatible edges.

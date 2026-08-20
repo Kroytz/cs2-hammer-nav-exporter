@@ -1,0 +1,58 @@
+format_version: 1
+module: resourcecompiler.dll
+records:
+  ResourceCompilerSignatures.save_nav_mesh_to_buffer_pattern:
+    ini_value: "48 89 5C 24 ?? 48 89 74 24 ?? 55 57 41 54 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? B8 80 12 00 00"
+    kind: function_signature
+    confidence: high
+    anchors:
+      - ASCII diagnostic containing SaveNavMeshToBuffer:
+      - immediate 0xFEEDFACE written to the output buffer
+      - NAV version 36 serialization path
+    recover:
+      - Find the diagnostic and 0xFEEDFACE, then intersect their xref call trees to identify CNavMesh::SaveNavMeshToBuffer.
+      - Confirm the function constructs/writes a CUtlBuffer and serializes the preview CNavMesh.
+      - Copy the prologue bytes; wildcard stack displacements and every relocation-dependent operand.
+      - Extend through the fixed stack-allocation immediate until exactly one executable-section match remains.
+    current_evidence:
+      - IDA name CNavMesh_SaveNavMeshToBuffer_v36 at image VA 0x181856170 in the 2026-08-20 database.
+      - Function size observed as 0x5CA; address is evidence only and is never stored in the profile.
+    accept:
+      - Exactly one executable-section match in the current and previous verified resourcecompiler.dll.
+      - A generated file begins with NAV magic 0xFEEDFACE and version 36 and parses in current Source 2 Viewer.
+  ResourceCompilerSignatures.save_nav_mesh_to_buffer_address_mode:
+    ini_value: "match"
+    kind: signature_result_rule
+    confidence: high
+    derived_from: ResourceCompilerSignatures.save_nav_mesh_to_buffer_pattern
+    recover:
+      - Disassemble the first matched byte and confirm it is the first instruction of the semantic writer function.
+    accept:
+      - Calling the match address uses the recovered writer ABI; no RIP operand must be decoded.
+  ResourceCompilerSignatures.save_nav_mesh_to_buffer_displacement_offset:
+    ini_value: "0"
+    kind: signature_decode_parameter
+    confidence: high
+    derived_from: ResourceCompilerSignatures.save_nav_mesh_to_buffer_address_mode
+    recover:
+      - Match mode has no displacement field, so record zero.
+    accept:
+      - Runtime-config validation accepts zero and the scanner does not read displacement bytes.
+  ResourceCompilerSignatures.save_nav_mesh_to_buffer_instruction_end_offset:
+    ini_value: "0"
+    kind: signature_decode_parameter
+    confidence: high
+    derived_from: ResourceCompilerSignatures.save_nav_mesh_to_buffer_address_mode
+    recover:
+      - Match mode does not compute a relative target, so record zero.
+    accept:
+      - The resolved address equals the unique pattern start.
+  ResourceCompilerSignatures.save_nav_mesh_to_buffer_result_offset:
+    ini_value: "0"
+    kind: signature_decode_parameter
+    confidence: high
+    derived_from: ResourceCompilerSignatures.save_nav_mesh_to_buffer_pattern
+    recover:
+      - The pattern starts at the callable entry; no adjustment is required.
+    accept:
+      - Adding zero preserves the IDA function start and the writer bridge succeeds.

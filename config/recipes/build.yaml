@@ -1,0 +1,45 @@
+format_version: 1
+module: build-profile
+records:
+  Build.profile_name:
+    ini_value: "cs2-tools-2026-08-20"
+    kind: profile_label
+    confidence: high
+    recover:
+      - Use the local calendar date on which all three exact binaries completed the validation matrix.
+      - Keep the cs2-tools prefix; change the date only after recording new verified hashes.
+    accept:
+      - The label identifies one immutable set of the three hashes below.
+  Build.compatibility_mode:
+    ini_value: "signatures"
+    kind: policy
+    confidence: high
+    recover:
+      - Select signatures only when every required signature resolves uniquely and all object-layout checks fail closed.
+      - Select strict for deployments that must reject any unrecorded binary hash.
+    accept:
+      - A deliberately wrong hash warns in signatures mode, while a missing or ambiguous signature still aborts.
+  Build.hammer_sha256:
+    ini_value: "897CF4150CEE6F754AF9301EAFBA7BC0FC599F4AB2EEF9817BC30F0E2FFB80A7"
+    kind: sha256
+    confidence: high
+    recover:
+      - Run Get-FileHash -Algorithm SHA256 on game/bin/win64/tools/hammer.dll after Steam finishes updating.
+    accept:
+      - Rehash twice with Hammer closed and require identical uppercase hexadecimal output.
+  Build.navsystem_sha256:
+    ini_value: "147E2A91F995BE24664901B70C714A601A2FF291526EE8AD6E8D0A4E53587D77"
+    kind: sha256
+    confidence: high
+    recover:
+      - Run Get-FileHash -Algorithm SHA256 on game/bin/win64/navsystem.dll after Steam finishes updating.
+    accept:
+      - The exact file also passes both NavSystem signature recipes.
+  Build.resourcecompiler_sha256:
+    ini_value: "9848E93F1A9A71E0859D46874531AABEBBA640A60B89DE178EA073DC02E33D16"
+    kind: sha256
+    confidence: high
+    recover:
+      - Run Get-FileHash -Algorithm SHA256 on game/bin/win64/resourcecompiler.dll after Steam finishes updating.
+    accept:
+      - The exact file also passes the official NAV writer signature recipe.

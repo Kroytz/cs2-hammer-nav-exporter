@@ -76,4 +76,8 @@ if(PWSH_EXECUTABLE)
   add_test(NAME walkable_seed_staging COMMAND "${PWSH_EXECUTABLE}" -NoProfile
     -ExecutionPolicy Bypass -File
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/walkable_seed_staging_tests.ps1")
+  add_test(NAME config_recipe_coverage COMMAND "${PWSH_EXECUTABLE}" -NoProfile
+    -ExecutionPolicy Bypass -File
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/config_recipe_coverage_tests.ps1"
+    -RepositoryRoot "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
