@@ -1,4 +1,5 @@
 #include "official_nav.h"
+#include "signature_scan.h"
 
 #include <Windows.h>
 
@@ -31,8 +32,14 @@ bool ResolveWriterApi(const OfficialNavLayout& layout, WriterApi& api, std::stri
         error = "resourcecompiler.dll or tier0.dll is not loaded";
         return false;
     }
-    api.save = reinterpret_cast<SaveNavMeshToBuffer>(
-        reinterpret_cast<std::uintptr_t>(resourceCompiler) + layout.saveNavMeshToBufferRva);
+    std::uintptr_t writerAddress = 0;
+    std::string signatureDiagnostic;
+    if (!FindUniqueModuleSignature(resourceCompiler, layout.saveNavMeshToBufferSignature,
+                                   writerAddress, signatureDiagnostic)) {
+        error = "official NAV writer signature failed: " + signatureDiagnostic;
+        return false;
+    }
+    api.save = reinterpret_cast<SaveNavMeshToBuffer>(writerAddress);
     api.construct = reinterpret_cast<UtlBufferConstructor>(GetProcAddress(
         tier0, "??0CUtlBuffer@@QEAA@HHW4BufferFlags_t@0@@Z"));
     api.writeToFile = reinterpret_cast<UtlBufferWriteToFile>(GetProcAddress(
@@ -93,8 +100,8 @@ bool ValidateNavHeader(const std::filesystem::path& path, std::string& error) {
 
 bool WriteOfficialNav(std::uintptr_t navMeshAddress, const OfficialNavLayout& layout,
                       const std::filesystem::path& path, std::string& error) {
-    if (navMeshAddress == 0 || layout.saveNavMeshToBufferRva == 0) {
-        error = "invalid CNavMesh address or official writer RVA";
+    if (navMeshAddress == 0 || layout.saveNavMeshToBufferSignature.length == 0) {
+        error = "invalid CNavMesh address or official writer signature";
         return false;
     }
     std::error_code filesystemError;

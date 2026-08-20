@@ -6,6 +6,7 @@ Release packages may place these project binaries here:
 
 - `HammerNavAutomationV16.dll`
 - `HammerNavInjector.exe`
+- `HammerNavSignatureVerifier.exe`
 
 For VPK input, the wrapper automatically downloads the latest official Windows
 x64 CLI archive to the repository-level `s2v-cli` directory when no CLI is found.

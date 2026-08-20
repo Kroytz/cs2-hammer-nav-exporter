@@ -1,16 +1,30 @@
 # Updating the CS2 runtime profile
 
-`cs2-build.ini` is the only file that should contain CS2-build-specific virtual
-addresses, object offsets, preview-layout offsets, and verified module hashes.
-The native binaries load the layout at runtime; changing a profile does not
-require recompilation unless the protocol or extraction logic itself changed.
+`cs2-build.ini` contains the verified module hashes, runtime signatures, and
+object/preview layout offsets. The native binaries
+load this data at runtime; ordinary profile changes do not require recompilation.
 
-Never copy values from an older build without verifying them. Keep the old file
-until the new profile passes both a small synthetic map and a real map.
+The default `compatibility_mode=signatures` policy behaves as follows:
 
-## 1. Record and verify the binaries
+- exact hashes are the highest-confidence, fully verified path;
+- hash mismatches produce a warning rather than an automatic bypass;
+- every required signature must resolve exactly once in an executable PE
+  section;
+- RIP-relative results must resolve inside the same loaded module;
+- document, preview, geometry, connection, writer, and NAV-header validation
+  continue to fail closed.
 
-Hash these exact files and update `[Build]`:
+Set `compatibility_mode=strict` when a deployment must reject every unknown hash.
+`-AllowUnverifiedBuild` only overrides the wrapper's hash policy; it does not
+disable native signature or layout validation.
+
+Never replace a signature with a short guessed byte sequence. Keep the previous
+profile until the new build passes both a small synthetic map and a real map.
+
+## 1. Record the binaries
+
+Hash these exact files and update `[Build]` after completing the validation
+matrix:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 `
@@ -19,49 +33,44 @@ Get-FileHash -Algorithm SHA256 `
   "<cs2>\game\bin\win64\resourcecompiler.dll"
 ```
 
-Open the same files in IDA. Record each database image base exactly as IDA shows
-it. All configured addresses are IDA virtual addresses, not process addresses.
-The loader derives an RVA from the configured VA and IDA base, then applies the
-actual ASLR module base at runtime.
+Open the same files in IDA and compare each configured signature against both the
+previous and candidate build. Addresses shown in logs are derived results and do
+not belong in the profile.
 
-## 2. Recover the Hammer symbols
+## 2. Hammer layout
 
-Use strings, RTTI, vtable xrefs, constructors, and call sites together. Do not
-identify an address from a single byte pattern.
+Generation is dispatched through the visible **Navigation** and **Nav Preview**
+Qt controls. The active path no longer calls `GenerateNavPolyclip` directly and
+does not use `CToolNavMeshPolyclip` or `CQToolNavMeshPolyclipUI` vtable addresses.
+Do not reintroduce those volatile addresses unless the UI path is deliberately
+replaced.
 
-- `tool_vtable*_va`: locate RTTI and constructors/destructors for
-  `CToolNavMeshPolyclip`. Confirm all five vtable pointers and their field offsets
-  on the same live object. The object must also expose a readable current map
-  document and UI pointer at the configured offsets.
-- `ui_vtable*_va`: locate `CQToolNavMeshPolyclipUI` RTTI/constructors. Confirm the
-  secondary vtable and the back-pointer to `CToolNavMeshPolyclip`.
-- `generate_nav_polyclip_va`: start at the visible **Nav Preview** action/button,
-  follow its callback, and identify the function that builds the preview mesh.
-  Confirm it from callers and the resulting preview data, not from a guessed name.
-- `tool_*`, `ui_*`, and `document_*` offsets: recover them from repeated member
-  accesses in the constructors and Nav Preview callback. Validate the complete
-  UI -> tool -> document -> owner/state chain in a live Hammer process.
+The remaining `[Hammer]` values describe the
+`CQToolNavMeshPolyclipUI -> CToolNavMeshPolyclip -> current document -> owner/state`
+chain. Recover them from repeated constructor/member accesses and validate the
+complete chain in a live Hammer process. The nav-editing flag must resolve to a
+writable boolean and must be restored after both success and failure.
 
-Store VAs exactly as shown by IDA. Use IDA's address/RVA facilities or the MCP
-integer-conversion tool when changing notation; do not hand-convert number bases.
+## 3. NavSystem ConVar signatures
 
-## 3. Recover the NavSystem ConVars
+Find `nav_gen_island_removal` and `nav_gen_island_removal_all_hulls`, follow each
+registration/use xref, and confirm the standard Source 2 ConVar accessor shape:
 
-Find the strings `nav_gen_island_removal` and
-`nav_gen_island_removal_all_hulls`, then follow each xref to its registration
-thunk. The first registration object/global is the configured registrar VA.
+1. the thunk registers the exact name string;
+2. the use site attempts the accessor and then loads the adjacent live pointer;
+3. the signature begins at `mov rax,[rip+disp32]` for that live-pointer load;
+4. the resolved pointer exposes a writable boolean at `convar_value_offset`
+   (currently `0x58`) or at the fallback pointee byte.
 
-Confirm the standard Source 2 ConVar shape:
+`*_address_mode=rip_relative32`, `*_displacement_offset=3`, and
+`*_instruction_end_offset=7` describe that instruction encoding. Patterns must
+include enough following control-flow bytes to distinguish the two ConVars and
+must produce one match in both the previous and candidate binaries.
 
-1. The thunk registers the exact name string.
-2. The adjacent live pointer resolves to a writable ConVar instance at runtime.
-3. The value byte is boolean and is located at `convar_value_offset` (currently
-   `0x58`) or, for the fallback representation, directly at the pointer.
+`HammerNavUiProbe --convars` reads the remote module and resolves the same
+signatures without changing the ConVars.
 
-Use `HammerNavUiProbe --convars <pid> --config <ini>` to inspect the two resolved
-runtime locations without changing them.
-
-## 4. Recover the preview layout
+## 4. Preview layout
 
 Generate a known small Nav Preview and use the visible area count as the bounded
 memory-scan anchor. A candidate header is valid only when:
@@ -73,36 +82,50 @@ memory-scan anchor. A candidate header is valid only when:
 - mesh, polygon-record, and vertex pointers resolve to finite geometry;
 - connection targets resolve back into the same area-pointer set.
 
-Recover every `[Preview]` offset from the code that reads/writes these structures
-or from repeated live observations. Do not change only the header offsets while
-leaving area, polygon, or connection offsets unverified.
+Recover every `[Preview]` offset from code that reads/writes these structures or
+from repeated live observations. Do not update one header offset while leaving
+area, polygon, and connection layouts unverified.
 
-## 5. Recover the official NAV writer
+## 5. Official NAV writer signature
 
-Search `resourcecompiler.dll` for the `SaveNavMeshToBuffer:` diagnostic and the
-immediate NAV magic `0xFEEDFACE`. The writer must begin by writing the magic and
-current file version, then serialize the same `CNavMesh` area count and pointer
-array used by the preview extractor. Confirm its caller is the map NAV output
-path rather than a debug-only mesh exporter.
+Search `resourcecompiler.dll` for `SaveNavMeshToBuffer:` and the immediate NAV
+magic `0xFEEDFACE`. Confirm the function writes the current version and serializes
+the same `CNavMesh` used by the preview extractor.
 
-Record the function's IDA VA as
-`[ResourceCompiler] save_nav_mesh_to_buffer_va`. The current writer emits NAV
-version 36 and depends on `tier0.dll`'s `CUtlBuffer` constructor,
-`WriteToFile`, `DetachMemory`, and `MemAlloc_FreeFunc` exports. If any of those
-exports or the writer signature changes, update the native bridge rather than
-changing only the address.
+Create a relocatable signature from the function prologue and verify it has one
+match in both builds. `save_nav_mesh_to_buffer_address_mode=match` resolves the
+pattern start as the callable address. Production export requires the unique
+signature and does not accept a configured absolute/RVA fallback.
+
+The current writer emits NAV version 36 and depends on these `tier0.dll` exports:
+
+- `CUtlBuffer::CUtlBuffer`
+- `CUtlBuffer::WriteToFile`
+- `CUtlBuffer::DetachMemory`
+- `MemAlloc_FreeFunc`
+
+If an export, call signature, or NAV version changes, update the native bridge
+rather than only changing the byte pattern.
 
 ## 6. Validation matrix
 
-After updating a profile:
+After updating a profile or signature scanner:
 
-1. Run `-PlanOnly`; hashes and the selected profile must match.
-2. Run the native CTest synthetic extractor test.
-3. Generate the 129-area seedless test map, confirm exact area count, and parse
-   the emitted `.nav` with the current Source 2 Viewer CLI.
+1. Run `-PlanOnly`; confirm the selected profile, compatibility mode, hashes, and
+   `hashes_match` state.
+2. Build and run all CTest targets, including ambiguous-signature fail-closed and
+   RIP-relative-resolution tests.
+3. Generate the 129-area test map and parse the emitted `.nav` with the current
+   Source 2 Viewer CLI.
 4. Generate a larger known map and compare area count, finite vertices,
-   connections, components, and isolated-area statistics with the previous build.
-5. Verify failed runs restore both island-removal ConVars and the document
-   nav-editing flag, and that Hammer can close normally.
+   connections, components, and isolated-area statistics with the prior build.
+5. Exercise `-KeepAllIslands` so both NavSystem signatures and writable ConVar
+   storage are validated.
+6. Verify successful and failed runs restore both ConVars and the document
+   nav-editing flag, and that Hammer closes normally.
+7. For compatibility-mode testing, temporarily substitute a non-matching expected
+   hash and confirm the wrapper warns while native signatures still resolve; then
+   corrupt or duplicate a test signature and confirm execution fails closed.
 
-Only after this matrix passes should the new hashes replace the old profile.
+Only after the matrix passes should the new hashes become the recorded verified
+profile.

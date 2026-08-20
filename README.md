@@ -10,11 +10,11 @@ world-node assets before launching Hammer. The original map and VPK are never
 edited in place.
 
 > [!WARNING]
-> This is reverse-engineered, version-specific tooling. It injects a DLL into the
-> Hammer `cs2.exe` process and calls internal functions from `hammer.dll`,
-> `navsystem.dll`, and `resourcecompiler.dll`. A CS2 update can invalidate the
-> verified addresses. The wrapper refuses unknown binary hashes unless
-> `-AllowUnverifiedBuild` is supplied.
+> This is reverse-engineered tooling. It injects a DLL into the Hammer `cs2.exe`
+> process and uses internal layouts from `hammer.dll`, `navsystem.dll`, and
+> `resourcecompiler.dll`. Exact verified hashes are preferred. When the profile
+> uses `compatibility_mode=signatures`, an unknown build may proceed only if all
+> required signatures resolve uniquely and every runtime layout check succeeds.
 
 This project is not affiliated with or endorsed by Valve Corporation.
 
@@ -24,9 +24,9 @@ The current runtime profile is stored in `config\cs2-build.ini` and verified for
 
 | Module | SHA-256 |
 | --- | --- |
-| `hammer.dll` | `58AAA74D4F435BB6D377BE357E6FC5DBCBEB1F36535B8DA2D73EA3C3115BCFF9` |
-| `navsystem.dll` | `A2D67F23FB2A4606E81F7B0720717DED0E2E8694F6EF14B5E94D4E6C87B2F586` |
-| `resourcecompiler.dll` | `E253C438DD623651F8F0634DC65267E978388D25E8CF6379292D0A9B89A6F590` |
+| `hammer.dll` | `897CF4150CEE6F754AF9301EAFBA7BC0FC599F4AB2EEF9817BC30F0E2FFB80A7` |
+| `navsystem.dll` | `147E2A91F995BE24664901B70C714A601A2FF291526EE8AD6E8D0A4E53587D77` |
+| `resourcecompiler.dll` | `9848E93F1A9A71E0859D46874531AABEBBA640A60B89DE178EA073DC02E33D16` |
 
 Validated cases include a seedless 129-area test map, automatic spawn seeding on
 `zm_72jie_d` (717 retained areas versus 1,086 with the old keep-all fallback),
@@ -60,8 +60,8 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-The PowerShell pipeline searches these locations for
-`HammerNavInjector.exe` and `HammerNavAutomationV16.dll`:
+The PowerShell pipeline searches these locations for `HammerNavInjector.exe`,
+`HammerNavAutomationV16.dll`, and `HammerNavSignatureVerifier.exe`:
 
 1. `tools\bin`
 2. `build\Release`
@@ -69,10 +69,15 @@ The PowerShell pipeline searches these locations for
 4. `out\build\Release`
 5. `build-ninja`
 
-Runtime addresses and object layouts are not compiled into these binaries. The
-default profile is `config\cs2-build.ini`; pass `-ConfigPath` to test another
-profile. See [config/README.md](config/README.md) for the IDA-backed recovery and
-validation procedure after a CS2 update.
+Runtime signatures and object layouts are not
+compiled into these binaries. The default profile is `config\cs2-build.ini`;
+pass `-ConfigPath` to test another profile. The active generation path clicks
+Hammer's Qt controls and therefore no longer depends on volatile Hammer vtable
+or `GenerateNavPolyclip` addresses. Before Hammer starts, the verifier maps the
+relevant modules without executing their entry points and requires every
+configured signature to resolve uniquely. The injected DLL repeats the checks
+before accessing an internal address. See [config/README.md](config/README.md)
+for the IDA-backed signature and layout validation procedure after a CS2 update.
 
 ## Quick start
 
@@ -184,8 +189,10 @@ s2v-cli/    Automatically downloaded VRF CLI installation (not committed)
 
 ## Troubleshooting
 
-- **Binary hash mismatch:** CS2 updated. Re-analyze and rebuild instead of blindly
-  enabling `-AllowUnverifiedBuild`.
+- **Binary hash mismatch:** in `signatures` mode the run continues with a warning,
+  but unique signature and layout validation still fail closed. A signature miss,
+  ambiguous match, changed preview layout, or failed NAV validation requires a
+  profile update. Do not use `-AllowUnverifiedBuild` to bypass those failures.
 - **Existing `cs2.exe`:** close CS2/Hammer and retry; the tool will not choose an
   arbitrary existing process.
 - **No VMap in a Workshop package:** supply `-MapPattern` when multiple nested map

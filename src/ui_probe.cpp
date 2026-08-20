@@ -1,4 +1,5 @@
 #include "runtime_config.h"
+#include "signature_scan.h"
 
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -75,16 +76,22 @@ std::wstring WindowText(HWND window) {
     return text;
 }
 
-std::uintptr_t FindRemoteModuleBase(DWORD processId, const wchar_t* moduleName) {
+struct RemoteModule {
+    std::uintptr_t base{};
+    std::size_t size{};
+};
+
+RemoteModule FindRemoteModule(DWORD processId, const wchar_t* moduleName) {
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, processId);
-    if (snapshot == INVALID_HANDLE_VALUE) return 0;
+    if (snapshot == INVALID_HANDLE_VALUE) return {};
     MODULEENTRY32W entry{};
     entry.dwSize = sizeof(entry);
-    std::uintptr_t result = 0;
+    RemoteModule result{};
     if (Module32FirstW(snapshot, &entry)) {
         do {
             if (_wcsicmp(entry.szModule, moduleName) == 0) {
-                result = reinterpret_cast<std::uintptr_t>(entry.modBaseAddr);
+                result.base = reinterpret_cast<std::uintptr_t>(entry.modBaseAddr);
+                result.size = entry.modBaseSize;
                 break;
             }
         } while (Module32NextW(snapshot, &entry));
@@ -94,26 +101,43 @@ std::uintptr_t FindRemoteModuleBase(DWORD processId, const wchar_t* moduleName) 
 }
 
 void ProbeConVars(DWORD processId, const hammer_nav::HammerLayout& layout) {
-    const std::array<std::pair<const wchar_t*, std::uint64_t>, 2> addresses{{
-        {L"nav_gen_island_removal", layout.islandRemovalRegistrarRva},
-        {L"nav_gen_island_removal_all_hulls", layout.islandRemovalAllHullsRegistrarRva},
+    const std::array<std::pair<const wchar_t*, const hammer_nav::ModuleSignature*>, 2> signatures{{
+        {L"nav_gen_island_removal", &layout.islandRemovalSignature},
+        {L"nav_gen_island_removal_all_hulls", &layout.islandRemovalAllHullsSignature},
     }};
-    const auto moduleBase = FindRemoteModuleBase(processId, L"navsystem.dll");
+    const auto module = FindRemoteModule(processId, L"navsystem.dll");
     HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, processId);
-    std::wcout << L"navsystem_base=0x" << std::hex << moduleBase << std::dec << L"\n";
-    if (moduleBase == 0 || process == nullptr) {
+    std::wcout << L"navsystem_base=0x" << std::hex << module.base << std::dec << L"\n";
+    if (module.base == 0 || module.size == 0 || process == nullptr) {
         std::wcerr << L"Unable to open target or find navsystem.dll. error=" << GetLastError() << L"\n";
         if (process) CloseHandle(process);
         return;
     }
-    for (const auto& [name, rva] : addresses) {
-        const auto address = moduleBase + rva;
+    std::vector<std::byte> image(module.size);
+    SIZE_T imageBytesRead = 0;
+    if (ReadProcessMemory(process, reinterpret_cast<const void*>(module.base), image.data(),
+                          image.size(), &imageBytesRead) == FALSE ||
+        imageBytesRead != image.size()) {
+        std::wcerr << L"Unable to read the complete remote navsystem.dll image. error="
+                   << GetLastError() << L"\n";
+        CloseHandle(process);
+        return;
+    }
+    for (const auto& [name, signature] : signatures) {
+        std::uintptr_t address = 0;
+        std::string diagnostic;
+        if (!hammer_nav::FindUniqueSignatureInRange(
+                image.data(), image.size(), module.base, *signature, address, diagnostic)) {
+            std::wcout << L"name=" << name << L" signature=<failed> ";
+            std::cout << diagnostic << '\n';
+            continue;
+        }
         std::uintptr_t value = 0;
         SIZE_T bytesRead = 0;
         const bool ok = ReadProcessMemory(process, reinterpret_cast<const void*>(address),
                                           &value, sizeof(value), &bytesRead) != FALSE &&
                         bytesRead == sizeof(value);
-        std::wcout << L"name=" << name << L" rva=0x" << std::hex << rva
+        std::wcout << L"name=" << name << L" rva=0x" << std::hex << (address - module.base)
                    << L" runtime=0x" << address
                    << L" qword=" << (ok ? L"0x" : L"<read-failed>")
                    << (ok ? value : 0) << std::dec;

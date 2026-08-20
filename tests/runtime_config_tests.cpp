@@ -20,6 +20,16 @@ int main(int argc, char** argv) {
         std::cerr << "Runtime configuration protocol metadata is invalid\n";
         return 1;
     }
+    if (layout.hammer.islandRemovalSignature.length == 0 ||
+        layout.hammer.islandRemovalAllHullsSignature.length == 0 ||
+        layout.officialNav.saveNavMeshToBufferSignature.length == 0 ||
+        layout.hammer.islandRemovalSignature.addressMode !=
+            hammer_nav::SignatureAddressMode::RipRelative32 ||
+        layout.officialNav.saveNavMeshToBufferSignature.addressMode !=
+            hammer_nav::SignatureAddressMode::Match) {
+        std::cerr << "Runtime signature metadata is invalid\n";
+        return 1;
+    }
     std::cout << "Runtime configuration loaded successfully\n";
     return 0;
 }

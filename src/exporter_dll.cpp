@@ -1,6 +1,7 @@
 #include "export_protocol.h"
 #include "nav_extract.h"
 #include "official_nav.h"
+#include "signature_scan.h"
 
 #include <Windows.h>
 #include <TlHelp32.h>
@@ -11,7 +12,6 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
-#include <cstring>
 #include <sstream>
 #include <string>
 #include <unordered_set>
@@ -58,8 +58,6 @@ std::atomic<bool> g_generateActive{false};
 WNDPROC g_originalWindowProc = nullptr;
 HWND g_dispatchWindow = nullptr;
 HANDLE g_generateDone = nullptr;
-std::uintptr_t g_toolObject = 0;
-std::uintptr_t g_generateFunction = 0;
 DWORD g_uiResult = static_cast<DWORD>(hammer_nav::GenerateResult::UiDispatchFailed);
 wchar_t g_uiLogPath[hammer_nav::kPathCapacity]{};
 bool g_probeActionsOnly = false;
@@ -104,177 +102,6 @@ bool SafeReadPointer(std::uintptr_t address, std::uintptr_t& value) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
-}
-
-std::uintptr_t FindHammerNavTool(std::uintptr_t hammerBase,
-                                 const hammer_nav::HammerLayout& layout,
-                                 std::string& diagnostic) {
-    const std::array<std::pair<std::size_t, std::uintptr_t>, 5> expected{{
-        {layout.toolVtableOffsets[0], hammerBase + layout.toolVtableRvas[0]},
-        {layout.toolVtableOffsets[1], hammerBase + layout.toolVtableRvas[1]},
-        {layout.toolVtableOffsets[2], hammerBase + layout.toolVtableRvas[2]},
-        {layout.toolVtableOffsets[3], hammerBase + layout.toolVtableRvas[3]},
-        {layout.toolVtableOffsets[4], hammerBase + layout.toolVtableRvas[4]},
-    }};
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    auto cursor = reinterpret_cast<std::uintptr_t>(info.lpMinimumApplicationAddress);
-    const auto maximum = reinterpret_cast<std::uintptr_t>(info.lpMaximumApplicationAddress);
-    constexpr std::size_t kChunkSize = 4 * 1024 * 1024;
-    std::vector<std::byte> buffer(kChunkSize);
-    const auto needle = expected[0].second;
-    const auto firstByte = static_cast<unsigned char>(needle & 0xFF);
-    std::uint64_t scannedBytes = 0;
-    std::uint64_t mainVtableOccurrences = 0;
-    std::ostringstream candidateDetails;
-    while (cursor < maximum) {
-        MEMORY_BASIC_INFORMATION region{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &region, sizeof(region)) == 0) break;
-        const auto base = reinterpret_cast<std::uintptr_t>(region.BaseAddress);
-        const auto size = static_cast<std::size_t>(region.RegionSize);
-        if (region.State == MEM_COMMIT && IsWritableRegion(region.Protect)) {
-            for (std::size_t offset = 0; offset < size; offset += kChunkSize) {
-                const std::size_t request = (std::min)(kChunkSize, size - offset);
-                SIZE_T bytesRead = 0;
-                if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(base + offset),
-                                       buffer.data(), request, &bytesRead)) {
-                    continue;
-                }
-                scannedBytes += bytesRead;
-                const auto* search = buffer.data();
-                const auto* end = buffer.data() + bytesRead;
-                while (search + sizeof(needle) <= end) {
-                    const void* foundByte = std::memchr(search, firstByte,
-                        static_cast<std::size_t>(end - search));
-                    if (foundByte == nullptr) break;
-                    const auto* found = static_cast<const std::byte*>(foundByte);
-                    if (found + sizeof(needle) <= end &&
-                        std::memcmp(found, &needle, sizeof(needle)) == 0) {
-                        ++mainVtableOccurrences;
-                        const auto position = static_cast<std::size_t>(found - buffer.data());
-                        const auto candidate = base + offset + position;
-                        bool matches = true;
-                        std::size_t matchedFields = 0;
-                        for (const auto& [fieldOffset, value] : expected) {
-                            std::uintptr_t actual = 0;
-                            if (!SafeReadPointer(candidate + fieldOffset, actual) || actual != value) {
-                                matches = false;
-                            } else {
-                                ++matchedFields;
-                            }
-                        }
-                        if (mainVtableOccurrences <= 8) {
-                            std::uintptr_t mapDocument = 0;
-                            std::uintptr_t ui = 0;
-                            SafeReadPointer(candidate + layout.toolDocumentOffset, mapDocument);
-                            SafeReadPointer(candidate + layout.toolUiOffset, ui);
-                            candidateDetails << " candidate=0x" << std::hex << candidate
-                                             << std::dec << " matched_vptrs=" << matchedFields
-                                             << " map=0x" << std::hex << mapDocument
-                                             << " ui=0x" << ui << std::dec;
-                        }
-                        if (matches) {
-                            std::uintptr_t mapDocument = 0;
-                            std::uintptr_t ui = 0;
-                            if (SafeReadPointer(candidate + layout.toolDocumentOffset, mapDocument) &&
-                                mapDocument != 0 &&
-                                SafeReadPointer(candidate + layout.toolUiOffset, ui) && ui != 0 &&
-                                IsReadableAddress(mapDocument, layout.documentMinimumReadableSize)) {
-                                std::ostringstream stream;
-                                stream << "located CToolNavMeshPolyclip after scanning "
-                                       << scannedBytes << " writable bytes; main_vtable_occurrences="
-                                       << mainVtableOccurrences;
-                                diagnostic = stream.str();
-                                return candidate;
-                            }
-                        }
-                    }
-                    search = found + 1;
-                }
-            }
-        }
-        const auto next = base + size;
-        if (next <= cursor) break;
-        cursor = next;
-    }
-    std::ostringstream stream;
-    stream << "scanned " << scannedBytes
-           << " writable bytes without a validated CToolNavMeshPolyclip; main_vtable_occurrences="
-           << mainVtableOccurrences << candidateDetails.str();
-    diagnostic = stream.str();
-    return 0;
-}
-
-std::uintptr_t FindHammerNavToolFromUi(std::uintptr_t hammerBase,
-                                       const hammer_nav::HammerLayout& layout,
-                                       std::string& diagnostic) {
-    constexpr std::size_t kChunkSize = 4 * 1024 * 1024;
-    const auto uiVtable = hammerBase + layout.toolUiVtableRvas[0];
-    const auto uiVtable0 = hammerBase + layout.toolUiVtableRvas[1];
-    const auto firstByte = static_cast<unsigned char>(uiVtable & 0xFF);
-    std::vector<std::byte> buffer(kChunkSize);
-    SYSTEM_INFO info{};
-    GetSystemInfo(&info);
-    auto cursor = reinterpret_cast<std::uintptr_t>(info.lpMinimumApplicationAddress);
-    const auto maximum = reinterpret_cast<std::uintptr_t>(info.lpMaximumApplicationAddress);
-    std::uint64_t scannedBytes = 0;
-    std::uint64_t occurrences = 0;
-
-    while (cursor < maximum) {
-        MEMORY_BASIC_INFORMATION region{};
-        if (VirtualQuery(reinterpret_cast<const void*>(cursor), &region, sizeof(region)) == 0) break;
-        const auto base = reinterpret_cast<std::uintptr_t>(region.BaseAddress);
-        const auto size = static_cast<std::size_t>(region.RegionSize);
-        if (region.State == MEM_COMMIT && IsWritableRegion(region.Protect)) {
-            for (std::size_t offset = 0; offset < size; offset += kChunkSize) {
-                const std::size_t request = (std::min)(kChunkSize, size - offset);
-                SIZE_T bytesRead = 0;
-                if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(base + offset),
-                                       buffer.data(), request, &bytesRead)) continue;
-                scannedBytes += bytesRead;
-                const auto* search = buffer.data();
-                const auto* end = buffer.data() + bytesRead;
-                while (search + sizeof(uiVtable) <= end) {
-                    const void* foundByte = std::memchr(search, firstByte,
-                        static_cast<std::size_t>(end - search));
-                    if (foundByte == nullptr) break;
-                    const auto* found = static_cast<const std::byte*>(foundByte);
-                    if (found + sizeof(uiVtable) <= end &&
-                        std::memcmp(found, &uiVtable, sizeof(uiVtable)) == 0) {
-                        ++occurrences;
-                        const auto position = static_cast<std::size_t>(found - buffer.data());
-                        const auto ui = base + offset + position;
-                        std::uintptr_t secondVtable = 0;
-                        std::uintptr_t tool = 0;
-                        std::uintptr_t mapDocument = 0;
-                        if (SafeReadPointer(ui + layout.uiSecondVtableOffset, secondVtable) &&
-                            secondVtable == uiVtable0 &&
-                            SafeReadPointer(ui + layout.uiToolOffset, tool) && tool != 0 &&
-                            IsReadableAddress(tool, layout.toolMinimumReadableSize) &&
-                            SafeReadPointer(tool + layout.toolDocumentOffset, mapDocument) &&
-                            mapDocument != 0 &&
-                            IsReadableAddress(mapDocument, layout.documentMinimumReadableSize)) {
-                            std::ostringstream stream;
-                            stream << "located CQToolNavMeshPolyclipUI after scanning "
-                                   << scannedBytes << " writable bytes; occurrences=" << occurrences;
-                            diagnostic = stream.str();
-                            return tool;
-                        }
-                    }
-                    search = found + 1;
-                }
-            }
-        }
-        const auto next = base + size;
-        if (next <= cursor) break;
-        cursor = next;
-    }
-    std::ostringstream stream;
-    stream << "scanned " << scannedBytes
-           << " writable bytes without a validated CQToolNavMeshPolyclipUI; occurrences="
-           << occurrences;
-    diagnostic = stream.str();
-    return 0;
 }
 
 struct WindowCandidate {
@@ -431,20 +258,30 @@ bool ClickQtButtonByText(const char* wantedText) {
             std::uintptr_t documentState = 0;
             std::uintptr_t targetMesh = 0;
             const auto& layout = g_runtimeLayout.hammer;
+            const std::size_t requiredStateSize = (std::max)(
+                static_cast<std::size_t>(layout.documentTargetMeshOffset) + sizeof(void*),
+                static_cast<std::size_t>(layout.documentNavEditingFlagOffset) + sizeof(bool));
             if (SafeReadPointer(reinterpret_cast<std::uintptr_t>(object) + layout.uiToolOffset,
                                 tool) &&
-                tool != 0 && SafeReadPointer(tool + layout.toolDocumentOffset, document) &&
-                document != 0 &&
+                tool != 0 && IsReadableAddress(tool, layout.toolDocumentOffset + sizeof(void*)) &&
+                SafeReadPointer(tool + layout.toolDocumentOffset, document) && document != 0 &&
+                IsReadableAddress(document, layout.documentOwnerOffset + sizeof(void*)) &&
                 SafeReadPointer(document + layout.documentOwnerOffset, documentOwner) &&
-                documentOwner != 0) {
+                documentOwner != 0 &&
+                IsReadableAddress(documentOwner + layout.documentStateOffset,
+                                  requiredStateSize)) {
                 documentState = documentOwner + layout.documentStateOffset;
-                SafeReadPointer(documentState + layout.documentTargetMeshOffset, targetMesh);
+                const bool targetMeshValid =
+                    SafeReadPointer(documentState + layout.documentTargetMeshOffset, targetMesh) &&
+                    targetMesh != 0 && IsReadableAddress(targetMesh, sizeof(void*));
                 AppendLog(g_uiLogPath, PointerText("nav_tool_object", tool));
                 AppendLog(g_uiLogPath, PointerText("nav_polyclip_source", targetMesh));
                 auto* navEditingFlag = reinterpret_cast<bool*>(
                     documentState + layout.documentNavEditingFlagOffset);
                 MEMORY_BASIC_INFORMATION flagRegion{};
-                if (IsReadableAddress(reinterpret_cast<std::uintptr_t>(navEditingFlag), sizeof(bool)) &&
+                const unsigned char flagValue = *reinterpret_cast<unsigned char*>(navEditingFlag);
+                if (targetMeshValid && flagValue <= 1 &&
+                    IsReadableAddress(reinterpret_cast<std::uintptr_t>(navEditingFlag), sizeof(bool)) &&
                     VirtualQuery(navEditingFlag, &flagRegion, sizeof(flagRegion)) != 0 &&
                     IsWritableRegion(flagRegion.Protect)) {
                     g_navEditingFlag = navEditingFlag;
@@ -454,7 +291,8 @@ bool ClickQtButtonByText(const char* wantedText) {
                     AppendLog(g_uiLogPath, std::string("temporarily set document nav-editing flag from ") +
                         (g_savedNavEditingFlag ? "1 to 1" : "0 to 1"));
                 } else {
-                    AppendLog(g_uiLogPath, "document nav-editing flag is not writable");
+                    AppendLog(g_uiLogPath,
+                        "document chain validation failed: target mesh or nav-editing flag is invalid");
                 }
             } else {
                 AppendLog(g_uiLogPath,
@@ -561,11 +399,17 @@ bool ClickQtButtonByText(const char* wantedText) {
     return false;
 }
 
-bool ResolveConVarByte(std::uintptr_t navSystemBase, std::uintptr_t registrarRva,
-                       std::uint32_t valueOffset, bool*& storage) {
+bool ResolveConVarByte(HMODULE navSystem, const hammer_nav::ModuleSignature& signature,
+                       std::uint32_t valueOffset, bool*& storage,
+                       std::string& diagnostic) {
+    std::uintptr_t livePointerAddress = 0;
+    if (!hammer_nav::FindUniqueModuleSignature(navSystem, signature,
+                                               livePointerAddress, diagnostic)) {
+        return false;
+    }
     std::uintptr_t pointer = 0;
-    const auto livePointerAddress = navSystemBase + registrarRva;
     if (!SafeReadPointer(livePointerAddress, pointer) || pointer == 0) {
+        diagnostic += "; resolved ConVar live pointer is null or unreadable";
         return false;
     }
     const std::array<std::uintptr_t, 2> candidates{pointer + valueOffset, pointer};
@@ -582,9 +426,11 @@ bool ResolveConVarByte(std::uintptr_t navSystemBase, std::uintptr_t registrarRva
         }
         if (value <= 1) {
             storage = reinterpret_cast<bool*>(candidate);
+            diagnostic += "; writable boolean storage validated";
             return true;
         }
     }
+    diagnostic += "; no writable boolean storage candidate validated";
     return false;
 }
 
@@ -684,22 +530,29 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavGenerateStart(void* param
         return static_cast<DWORD>(GenerateResult::NavSystemModuleMissing);
     }
 
-    const auto hammerBase = reinterpret_cast<std::uintptr_t>(hammer);
     const auto navSystemBase = reinterpret_cast<std::uintptr_t>(navSystem);
     bool* islandRemoval = nullptr;
     bool* islandRemovalAllHulls = nullptr;
+    std::string islandRemovalDiagnostic;
+    std::string islandRemovalAllHullsDiagnostic;
     const bool probeActionsOnly = request.action == 1;
     const bool openNavigationOnly = request.action == 2;
     const bool probeStatusOnly = request.action == 3;
     const bool uiOnly = probeActionsOnly || probeStatusOnly || openNavigationOnly;
     const bool keepAllIslands = (request.options & kGenerateKeepAllIslands) != 0;
     const bool conVarsResolved = !uiOnly && keepAllIslands &&
-        ResolveConVarByte(navSystemBase, request.layout.hammer.islandRemovalRegistrarRva,
-                          request.layout.hammer.conVarValueOffset, islandRemoval) &&
-        ResolveConVarByte(navSystemBase,
-                          request.layout.hammer.islandRemovalAllHullsRegistrarRva,
-                          request.layout.hammer.conVarValueOffset, islandRemovalAllHulls);
+        ResolveConVarByte(navSystem, request.layout.hammer.islandRemovalSignature,
+                          request.layout.hammer.conVarValueOffset, islandRemoval,
+                          islandRemovalDiagnostic) &&
+        ResolveConVarByte(navSystem, request.layout.hammer.islandRemovalAllHullsSignature,
+                          request.layout.hammer.conVarValueOffset, islandRemovalAllHulls,
+                          islandRemovalAllHullsDiagnostic);
     AppendLog(request.logPath, PointerText("navsystem_base", navSystemBase));
+    if (keepAllIslands && !uiOnly) {
+        AppendLog(request.logPath, "nav_gen_island_removal: " + islandRemovalDiagnostic);
+        AppendLog(request.logPath,
+                  "nav_gen_island_removal_all_hulls: " + islandRemovalAllHullsDiagnostic);
+    }
     AppendLog(request.logPath, PointerText("island_removal_storage",
         reinterpret_cast<std::uintptr_t>(islandRemoval)));
     AppendLog(request.logPath, PointerText("island_removal_all_hulls_storage",
@@ -749,8 +602,6 @@ extern "C" __declspec(dllexport) DWORD WINAPI HammerNavGenerateStart(void* param
     g_probeStatusOnly = probeStatusOnly;
     g_openNavigationOnly = openNavigationOnly;
     g_uiStage = 0;
-    g_toolObject = 0;
-    g_generateFunction = hammerBase + request.layout.hammer.generateNavPolyclipRva;
     g_uiResult = static_cast<DWORD>(GenerateResult::UiDispatchFailed);
     g_dispatchWindow = candidate.window;
     SetLastError(ERROR_SUCCESS);

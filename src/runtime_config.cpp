@@ -5,6 +5,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdlib>
+#include <cwctype>
 #include <limits>
 #include <sstream>
 
@@ -36,13 +37,149 @@ bool ReadUnsigned(const std::filesystem::path& path, const wchar_t* section,
     return true;
 }
 
-bool ValidateLayout(const RuntimeLayout& layout, std::string& error) {
-    if (layout.hammer.toolVtableRvas[0] == 0 || layout.hammer.toolUiVtableRvas[0] == 0 ||
-        layout.hammer.generateNavPolyclipRva == 0 ||
-        layout.hammer.islandRemovalRegistrarRva == 0 ||
-        layout.hammer.islandRemovalAllHullsRegistrarRva == 0) {
-        error = "one or more required module RVAs are zero";
+bool ReadSigned(const std::filesystem::path& path, const wchar_t* section,
+                const wchar_t* key, std::int32_t& output, std::string& error) {
+    std::array<wchar_t, 128> text{};
+    const DWORD length = GetPrivateProfileStringW(section, key, L"", text.data(),
+                                                   static_cast<DWORD>(text.size()),
+                                                   path.c_str());
+    if (length == 0) {
+        error = "missing signed INI value";
         return false;
+    }
+    wchar_t* end = nullptr;
+    errno = 0;
+    const long long value = std::wcstoll(text.data(), &end, 0);
+    if (errno != 0 || end == text.data() || *end != L'\0' ||
+        value < (std::numeric_limits<std::int32_t>::min)() ||
+        value > (std::numeric_limits<std::int32_t>::max)()) {
+        error = "invalid signed INI value";
+        return false;
+    }
+    output = static_cast<std::int32_t>(value);
+    return true;
+}
+
+bool ReadText(const std::filesystem::path& path, const wchar_t* section,
+              const std::wstring& key, std::wstring& output, std::string& error) {
+    std::array<wchar_t, 4096> text{};
+    const DWORD length = GetPrivateProfileStringW(section, key.c_str(), L"", text.data(),
+                                                   static_cast<DWORD>(text.size()),
+                                                   path.c_str());
+    if (length == 0 || length >= text.size() - 1) {
+        error = "missing or oversized text INI value";
+        return false;
+    }
+    output.assign(text.data(), length);
+    return true;
+}
+
+bool ReadSignature(const std::filesystem::path& path, const wchar_t* section,
+                   const wchar_t* prefix, ModuleSignature& signature,
+                   std::string& error) {
+    signature = {};
+    const std::wstring keyPrefix(prefix);
+    std::wstring pattern;
+    if (!ReadText(path, section, keyPrefix + L"_pattern", pattern, error)) {
+        error += " [signature pattern]";
+        return false;
+    }
+
+    std::wistringstream stream(pattern);
+    std::wstring token;
+    while (stream >> token) {
+        if (signature.length >= kMaxSignatureBytes) {
+            error = "signature pattern exceeds kMaxSignatureBytes";
+            return false;
+        }
+        const std::size_t index = signature.length++;
+        if (token == L"?" || token == L"??") {
+            signature.masks[index] = 0;
+            continue;
+        }
+        if (token.size() != 2 || !std::iswxdigit(token[0]) || !std::iswxdigit(token[1])) {
+            error = "signature pattern contains an invalid byte token";
+            return false;
+        }
+        wchar_t* end = nullptr;
+        const unsigned long value = std::wcstoul(token.c_str(), &end, 16);
+        if (end == token.c_str() || *end != L'\0' || value > 0xFF) {
+            error = "signature pattern byte is invalid";
+            return false;
+        }
+        signature.bytes[index] = static_cast<std::uint8_t>(value);
+        signature.masks[index] = 0xFF;
+    }
+    if (signature.length == 0) {
+        error = "signature pattern is empty";
+        return false;
+    }
+    std::size_t fixedBytes = 0;
+    for (std::size_t index = 0; index < signature.length; ++index) {
+        if (signature.masks[index] != 0) ++fixedBytes;
+    }
+    if (fixedBytes < 4) {
+        error = "signature pattern must contain at least four fixed bytes";
+        return false;
+    }
+
+    std::wstring mode;
+    if (!ReadText(path, section, keyPrefix + L"_address_mode", mode, error)) return false;
+    if (_wcsicmp(mode.c_str(), L"match") == 0) {
+        signature.addressMode = SignatureAddressMode::Match;
+    } else if (_wcsicmp(mode.c_str(), L"rip_relative32") == 0) {
+        signature.addressMode = SignatureAddressMode::RipRelative32;
+    } else {
+        error = "signature address mode must be match or rip_relative32";
+        return false;
+    }
+
+    const std::wstring displacementKey = keyPrefix + L"_displacement_offset";
+    const std::wstring instructionEndKey = keyPrefix + L"_instruction_end_offset";
+    const std::wstring resultKey = keyPrefix + L"_result_offset";
+    if (!ReadUnsigned(path, section, displacementKey.c_str(),
+                      signature.displacementOffset, error) ||
+        !ReadUnsigned(path, section, instructionEndKey.c_str(),
+                      signature.instructionEndOffset, error) ||
+        !ReadSigned(path, section, resultKey.c_str(), signature.resultOffset, error)) {
+        error += " [signature address metadata]";
+        return false;
+    }
+    if (signature.addressMode == SignatureAddressMode::RipRelative32 &&
+        (signature.displacementOffset > signature.length ||
+         sizeof(std::int32_t) > signature.length - signature.displacementOffset ||
+         signature.instructionEndOffset > signature.length)) {
+        error = "RIP-relative signature metadata exceeds the pattern length";
+        return false;
+    }
+    return true;
+}
+
+bool ValidateLayout(const RuntimeLayout& layout, std::string& error) {
+    if (layout.hammer.islandRemovalSignature.length == 0 ||
+        layout.hammer.islandRemovalAllHullsSignature.length == 0) {
+        error = "one or more required NavSystem signatures are empty";
+        return false;
+    }
+    constexpr std::uint32_t kMaximumObjectOffset = 1024 * 1024;
+    const std::array<std::uint32_t, 11> objectOffsets{
+        layout.hammer.toolDocumentOffset,
+        layout.hammer.uiToolOffset,
+        layout.hammer.documentOwnerOffset,
+        layout.hammer.documentStateOffset,
+        layout.hammer.documentTargetMeshOffset,
+        layout.hammer.documentNavEditingFlagOffset,
+        layout.hammer.conVarValueOffset,
+        layout.hammer.qtListBeginOffset,
+        layout.hammer.qtListEndOffset,
+        layout.hammer.qtListDataOffset,
+        layout.preview.headerAreaArrayOffset,
+    };
+    for (const std::uint32_t offset : objectOffsets) {
+        if (offset == 0 || offset > kMaximumObjectOffset) {
+            error = "one or more object-layout offsets are outside the supported range";
+            return false;
+        }
     }
     if (layout.preview.headerAreaCountOffset == 0 ||
         layout.preview.headerAreaArrayOffset == 0 ||
@@ -52,8 +189,8 @@ bool ValidateLayout(const RuntimeLayout& layout, std::string& error) {
         error = "one or more required preview-layout offsets are zero";
         return false;
     }
-    if (layout.officialNav.saveNavMeshToBufferRva == 0) {
-        error = "official NAV writer RVA is zero";
+    if (layout.officialNav.saveNavMeshToBufferSignature.length == 0) {
+        error = "official NAV writer signature is empty";
         return false;
     }
     return true;
@@ -69,65 +206,18 @@ bool LoadRuntimeLayout(const std::filesystem::path& path, RuntimeLayout& layout,
         return false;
     }
 
-    std::uint64_t hammerImageBase = 0;
-    std::uint64_t navSystemImageBase = 0;
-    std::uint64_t resourceCompilerImageBase = 0;
-    if (!ReadUnsigned(path, L"Build", L"hammer_ida_image_base", hammerImageBase, error) ||
-        !ReadUnsigned(path, L"Build", L"navsystem_ida_image_base", navSystemImageBase, error) ||
-        !ReadUnsigned(path, L"Build", L"resourcecompiler_ida_image_base",
-                      resourceCompilerImageBase, error)) {
-        return false;
-    }
-    auto readRva = [&](const wchar_t* section, const wchar_t* key,
-                       std::uint64_t imageBase, std::uint64_t& output) {
-        std::uint64_t va = 0;
-        if (!ReadUnsigned(path, section, key, va, error)) return false;
-        if (va < imageBase) {
-            error = "configured VA is below its IDA image base";
-            return false;
-        }
-        output = va - imageBase;
-        return true;
-    };
-
-    const std::array<const wchar_t*, 5> toolVtableVaKeys{
-        L"tool_vtable_va", L"tool_vtable0_va", L"tool_vtable1_va",
-        L"tool_vtable2_va", L"tool_vtable3_va"};
-    const std::array<const wchar_t*, 5> toolVtableOffsetKeys{
-        L"tool_vptr_offset", L"tool_vptr0_offset", L"tool_vptr1_offset",
-        L"tool_vptr2_offset", L"tool_vptr3_offset"};
-    const std::array<const wchar_t*, 2> toolUiVtableVaKeys{
-        L"ui_vtable_va", L"ui_vtable0_va"};
-
 #define READ_VALUE(section, key, destination) \
     if (!ReadUnsigned(path, section, key, destination, error)) { \
         error += " ["; error += #section; error += "] "; error += #key; return false; \
     }
 
-    for (std::size_t index = 0; index < toolVtableVaKeys.size(); ++index) {
-        if (!readRva(L"Hammer", toolVtableVaKeys[index], hammerImageBase,
-                     layout.hammer.toolVtableRvas[index])) return false;
-        if (!ReadUnsigned(path, L"Hammer", toolVtableOffsetKeys[index],
-                          layout.hammer.toolVtableOffsets[index], error)) return false;
-    }
-    for (std::size_t index = 0; index < toolUiVtableVaKeys.size(); ++index) {
-        if (!readRva(L"Hammer", toolUiVtableVaKeys[index], hammerImageBase,
-                     layout.hammer.toolUiVtableRvas[index])) return false;
-    }
-
-    if (!readRva(L"Hammer", L"generate_nav_polyclip_va", hammerImageBase,
-                 layout.hammer.generateNavPolyclipRva) ||
-        !readRva(L"NavSystem", L"island_removal_registrar_va", navSystemImageBase,
-                 layout.hammer.islandRemovalRegistrarRva) ||
-        !readRva(L"NavSystem", L"island_removal_all_hulls_registrar_va",
-                 navSystemImageBase, layout.hammer.islandRemovalAllHullsRegistrarRva)) {
+    if (!ReadSignature(path, L"NavSystemSignatures", L"island_removal",
+                       layout.hammer.islandRemovalSignature, error) ||
+        !ReadSignature(path, L"NavSystemSignatures", L"island_removal_all_hulls",
+                       layout.hammer.islandRemovalAllHullsSignature, error)) {
         return false;
     }
     READ_VALUE(L"Hammer", L"tool_document_offset", layout.hammer.toolDocumentOffset)
-    READ_VALUE(L"Hammer", L"tool_ui_offset", layout.hammer.toolUiOffset)
-    READ_VALUE(L"Hammer", L"tool_minimum_readable_size", layout.hammer.toolMinimumReadableSize)
-    READ_VALUE(L"Hammer", L"document_minimum_readable_size", layout.hammer.documentMinimumReadableSize)
-    READ_VALUE(L"Hammer", L"ui_second_vtable_offset", layout.hammer.uiSecondVtableOffset)
     READ_VALUE(L"Hammer", L"ui_tool_offset", layout.hammer.uiToolOffset)
     READ_VALUE(L"Hammer", L"document_owner_offset", layout.hammer.documentOwnerOffset)
     READ_VALUE(L"Hammer", L"document_state_offset", layout.hammer.documentStateOffset)
@@ -158,8 +248,8 @@ bool LoadRuntimeLayout(const std::filesystem::path& path, RuntimeLayout& layout,
     READ_VALUE(L"Preview", L"connection_target_area_offset", layout.preview.connectionTargetAreaOffset)
     READ_VALUE(L"Preview", L"connection_target_edge_offset", layout.preview.connectionTargetEdgeOffset)
 
-    if (!readRva(L"ResourceCompiler", L"save_nav_mesh_to_buffer_va",
-                 resourceCompilerImageBase, layout.officialNav.saveNavMeshToBufferRva)) {
+    if (!ReadSignature(path, L"ResourceCompilerSignatures", L"save_nav_mesh_to_buffer",
+                       layout.officialNav.saveNavMeshToBufferSignature, error)) {
         return false;
     }
 

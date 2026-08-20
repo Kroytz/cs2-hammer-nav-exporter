@@ -1,24 +1,34 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 namespace hammer_nav {
 
-inline constexpr std::uint32_t kRuntimeLayoutVersion = 2;
+inline constexpr std::uint32_t kRuntimeLayoutVersion = 3;
+inline constexpr std::size_t kMaxSignatureBytes = 64;
+
+enum class SignatureAddressMode : std::uint32_t {
+    Match = 0,
+    RipRelative32 = 1,
+};
+
+struct ModuleSignature {
+    std::uint32_t length{};
+    SignatureAddressMode addressMode{SignatureAddressMode::Match};
+    std::uint32_t displacementOffset{};
+    std::uint32_t instructionEndOffset{};
+    std::int32_t resultOffset{};
+    std::array<std::uint8_t, kMaxSignatureBytes> bytes{};
+    std::array<std::uint8_t, kMaxSignatureBytes> masks{};
+};
 
 struct HammerLayout {
-    std::array<std::uint64_t, 5> toolVtableRvas{};
-    std::array<std::uint32_t, 5> toolVtableOffsets{};
-    std::array<std::uint64_t, 2> toolUiVtableRvas{};
-    std::uint64_t generateNavPolyclipRva{};
-    std::uint64_t islandRemovalRegistrarRva{};
-    std::uint64_t islandRemovalAllHullsRegistrarRva{};
+    ModuleSignature islandRemovalSignature{};
+    ModuleSignature islandRemovalAllHullsSignature{};
     std::uint32_t toolDocumentOffset{};
-    std::uint32_t toolUiOffset{};
-    std::uint32_t toolMinimumReadableSize{};
-    std::uint32_t documentMinimumReadableSize{};
-    std::uint32_t uiSecondVtableOffset{};
     std::uint32_t uiToolOffset{};
     std::uint32_t documentOwnerOffset{};
     std::uint32_t documentStateOffset{};
@@ -53,7 +63,7 @@ struct PreviewLayout {
 };
 
 struct OfficialNavLayout {
-    std::uint64_t saveNavMeshToBufferRva{};
+    ModuleSignature saveNavMeshToBufferSignature{};
 };
 
 struct RuntimeLayout {
@@ -63,5 +73,8 @@ struct RuntimeLayout {
     PreviewLayout preview{};
     OfficialNavLayout officialNav{};
 };
+
+static_assert(std::is_trivially_copyable_v<ModuleSignature>);
+static_assert(std::is_trivially_copyable_v<RuntimeLayout>);
 
 } // namespace hammer_nav

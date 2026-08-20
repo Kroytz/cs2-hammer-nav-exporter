@@ -14,6 +14,7 @@ add_library(HammerNavExport SHARED
   src/exporter_dll.cpp
   src/nav_extract.cpp
   src/official_nav.cpp
+  src/signature_scan.cpp
 )
 set_target_properties(HammerNavExport PROPERTIES OUTPUT_NAME "HammerNavAutomationV16")
 target_include_directories(HammerNavExport PRIVATE src)
@@ -29,6 +30,7 @@ target_compile_definitions(HammerNavInjector PRIVATE WIN32_LEAN_AND_MEAN NOMINMA
 add_executable(HammerNavUiProbe
   src/ui_probe.cpp
   src/runtime_config.cpp
+  src/signature_scan.cpp
 )
 target_include_directories(HammerNavUiProbe PRIVATE src)
 target_compile_definitions(HammerNavUiProbe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
@@ -52,6 +54,22 @@ target_include_directories(HammerNavConfigTests PRIVATE src)
 target_compile_definitions(HammerNavConfigTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 add_test(NAME runtime_config_load COMMAND HammerNavConfigTests
   "${CMAKE_CURRENT_SOURCE_DIR}/config/cs2-build.ini")
+
+add_executable(HammerNavSignatureTests
+  tests/signature_scan_tests.cpp
+  src/signature_scan.cpp
+)
+target_include_directories(HammerNavSignatureTests PRIVATE src)
+target_compile_definitions(HammerNavSignatureTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+add_test(NAME signature_scan COMMAND HammerNavSignatureTests)
+
+add_executable(HammerNavSignatureVerifier
+  src/signature_verifier.cpp
+  src/runtime_config.cpp
+  src/signature_scan.cpp
+)
+target_include_directories(HammerNavSignatureVerifier PRIVATE src)
+target_compile_definitions(HammerNavSignatureVerifier PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 
 find_program(PWSH_EXECUTABLE NAMES pwsh)
 if(PWSH_EXECUTABLE)

@@ -7,7 +7,7 @@
 
 namespace hammer_nav {
 
-inline constexpr std::uint32_t kProtocolVersion = 4;
+inline constexpr std::uint32_t kProtocolVersion = 5;
 inline constexpr std::size_t kPathCapacity = 1024;
 inline constexpr std::uint32_t kExportJson = 1U;
 inline constexpr std::uint32_t kGenerateKeepAllIslands = 1U;

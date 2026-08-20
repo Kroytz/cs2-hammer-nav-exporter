@@ -205,11 +205,15 @@ if ($KeepAllIslands -and $WalkableSeed.Count -gt 0) {
     throw '-KeepAllIslands cannot be combined with -WalkableSeed.'
 }
 $runtimeProfile = Read-IniFile -Path $script:ConfigPath
-foreach ($requiredKey in @('profile_name', 'hammer_sha256', 'navsystem_sha256', 'resourcecompiler_sha256')) {
+foreach ($requiredKey in @('profile_name', 'compatibility_mode', 'hammer_sha256', 'navsystem_sha256', 'resourcecompiler_sha256')) {
     if (-not $runtimeProfile.Build.ContainsKey($requiredKey) -or
         [string]::IsNullOrWhiteSpace($runtimeProfile.Build[$requiredKey])) {
         throw "Runtime configuration is missing [Build] $requiredKey`: $($script:ConfigPath)"
     }
+}
+$CompatibilityMode = $runtimeProfile.Build.compatibility_mode.ToLowerInvariant()
+if ($CompatibilityMode -notin @('strict', 'signatures')) {
+    throw "Runtime configuration [Build] compatibility_mode must be strict or signatures: $($script:ConfigPath)"
 }
 $ExpectedHammerSha256 = $runtimeProfile.Build.hammer_sha256.ToUpperInvariant()
 $ExpectedNavSystemSha256 = $runtimeProfile.Build.navsystem_sha256.ToUpperInvariant()
@@ -224,18 +228,22 @@ $binaryDirectories = @(
 )
 $script:InjectorPath = $null
 $AutomationDll = $null
+$SignatureVerifier = $null
 foreach ($binaryDirectory in $binaryDirectories) {
     $candidateInjector = Join-Path $binaryDirectory 'HammerNavInjector.exe'
     $candidateAutomationDll = Join-Path $binaryDirectory 'HammerNavAutomationV16.dll'
+    $candidateSignatureVerifier = Join-Path $binaryDirectory 'HammerNavSignatureVerifier.exe'
     if ((Test-Path -LiteralPath $candidateInjector -PathType Leaf) -and
-        (Test-Path -LiteralPath $candidateAutomationDll -PathType Leaf)) {
+        (Test-Path -LiteralPath $candidateAutomationDll -PathType Leaf) -and
+        (Test-Path -LiteralPath $candidateSignatureVerifier -PathType Leaf)) {
         $script:InjectorPath = $candidateInjector
         $AutomationDll = $candidateAutomationDll
+        $SignatureVerifier = $candidateSignatureVerifier
         break
     }
 }
 if ($null -eq $script:InjectorPath) {
-    throw "HammerNavInjector.exe and HammerNavAutomationV16.dll were not found together. Build the project in .\build or place release binaries in tools\bin."
+    throw "HammerNavInjector.exe, HammerNavAutomationV16.dll, and HammerNavSignatureVerifier.exe were not found together. Build the project in .\build or place release binaries in tools\bin."
 }
 $RepairScript = Join-Path $PSScriptRoot 'Repair-HammerNavJson.ps1'
 $SeedStagingScript = Join-Path $PSScriptRoot 'Stage-WalkableSeeds.ps1'
@@ -244,7 +252,7 @@ $DmxConvertExe = Join-Path $Cs2Root 'game\bin\win64\dmxconvert.exe'
 $HammerDll = Join-Path $Cs2Root 'game\bin\win64\tools\hammer.dll'
 $NavSystemDll = Join-Path $Cs2Root 'game\bin\win64\navsystem.dll'
 $ResourceCompilerDll = Join-Path $Cs2Root 'game\bin\win64\resourcecompiler.dll'
-foreach ($required in @($InjectorPath, $AutomationDll, $RepairScript, $SeedStagingScript,
+foreach ($required in @($InjectorPath, $AutomationDll, $SignatureVerifier, $RepairScript, $SeedStagingScript,
         $Cs2Exe, $DmxConvertExe, $HammerDll, $NavSystemDll, $ResourceCompilerDll)) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Required file is missing: $required" }
 }
@@ -284,6 +292,14 @@ if ($null -ne $DependencyDirectory -and $DependencyDirectory.Count -gt 0) {
 $HammerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $HammerDll).Hash
 $NavSystemHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $NavSystemDll).Hash
 $ResourceCompilerHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ResourceCompilerDll).Hash
+$HashesMatch = $HammerHash -eq $ExpectedHammerSha256 -and
+    $NavSystemHash -eq $ExpectedNavSystemSha256 -and
+    $ResourceCompilerHash -eq $ExpectedResourceCompilerSha256
+$signatureVerification = (& $SignatureVerifier $script:ConfigPath $NavSystemDll $ResourceCompilerDll 2>&1 | Out-String).Trim()
+if ($signatureVerification.Length -gt 0) { Write-Host $signatureVerification }
+if ($LASTEXITCODE -ne 0) {
+    throw "Runtime signature preflight failed with exit code $LASTEXITCODE. Hammer was not started."
+}
 $plan = [ordered]@{
     input_vmap = $VMapPath
     input_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $VMapPath).Hash
@@ -298,6 +314,10 @@ $plan = [ordered]@{
     export_json = [bool]$ExportJson
     output_json = if ($ExportJson) { $UsableJson } else { $null }
     runtime_profile = $runtimeProfile.Build.profile_name
+    compatibility_mode = $CompatibilityMode
+    hashes_match = $HashesMatch
+    signature_verifier = $SignatureVerifier
+    signature_preflight = 'passed'
     runtime_config = $script:ConfigPath
     hammer_sha256 = $HammerHash
     navsystem_sha256 = $NavSystemHash
@@ -305,12 +325,14 @@ $plan = [ordered]@{
 }
 if ($PlanOnly) { [pscustomobject]$plan | Format-List; return }
 if (-not $AllowInjection) {
-    throw 'Pass -AllowInjection to acknowledge that the pipeline injects the version-matched automation DLL into Hammer.'
+    throw 'Pass -AllowInjection to acknowledge that the pipeline injects the validated automation DLL into Hammer.'
 }
-if (-not $AllowUnverifiedBuild -and
-    ($HammerHash -ne $ExpectedHammerSha256 -or $NavSystemHash -ne $ExpectedNavSystemSha256 -or
-     $ResourceCompilerHash -ne $ExpectedResourceCompilerSha256)) {
-    throw "CS2 binary hashes do not match the verified build. Re-analyze offsets or explicitly pass -AllowUnverifiedBuild. hammer=$HammerHash navsystem=$NavSystemHash resourcecompiler=$ResourceCompilerHash"
+if (-not $HashesMatch -and -not $AllowUnverifiedBuild) {
+    if ($CompatibilityMode -eq 'signatures') {
+        Write-Warning 'CS2 hashes differ from the recorded build; continuing in fail-closed signature compatibility mode. Unique runtime signatures and layout validation must still succeed.'
+    } else {
+        throw "CS2 binary hashes do not match the strict runtime profile. Re-analyze the build or explicitly pass -AllowUnverifiedBuild. hammer=$HammerHash navsystem=$NavSystemHash resourcecompiler=$ResourceCompilerHash"
+    }
 }
 $existingCs2 = @(Get-Process -Name cs2 -ErrorAction SilentlyContinue)
 if ($existingCs2.Count -gt 0) {
@@ -418,6 +440,9 @@ try {
         seed_policy = $plan.seed_policy
         walkable_seeds = $seedInfo
         runtime_profile = $runtimeProfile.Build.profile_name
+        compatibility_mode = $CompatibilityMode
+        hashes_match = $HashesMatch
+        signature_preflight = 'passed'
         runtime_config = $script:ConfigPath
         hammer_sha256 = $HammerHash
         navsystem_sha256 = $NavSystemHash
