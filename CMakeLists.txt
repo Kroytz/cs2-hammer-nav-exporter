@@ -39,12 +39,14 @@ target_link_libraries(HammerNavUiProbe PRIVATE ole32 oleaut32)
 add_executable(HammerNavExportTests
   tests/nav_extract_tests.cpp
   src/nav_extract.cpp
+  src/runtime_config.cpp
 )
 target_include_directories(HammerNavExportTests PRIVATE src)
 target_compile_definitions(HammerNavExportTests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 enable_testing()
-add_test(NAME synthetic_nav_export COMMAND HammerNavExportTests)
+add_test(NAME synthetic_nav_export COMMAND HammerNavExportTests
+  "${CMAKE_CURRENT_SOURCE_DIR}/config/cs2-build.ini")
 
 add_executable(HammerNavConfigTests
   tests/runtime_config_tests.cpp

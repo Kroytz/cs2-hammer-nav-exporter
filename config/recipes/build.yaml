@@ -1,13 +1,16 @@
 format_version: 1
 module: build-profile
+audit_date: "2026-11-06"
+steam_build_id: "26445667"
+validation_scope: "Static binary audit and offline tests; live export pending. See ../updates/2026-11-06.md."
 records:
   Build.profile_name:
-    ini_value: "cs2-tools-2026-08-20"
+    ini_value: "cs2-tools-2026-11-06"
     kind: profile_label
     confidence: high
     recover:
-      - Use the local calendar date on which all three exact binaries completed the validation matrix.
-      - Keep the cs2-tools prefix; change the date only after recording new verified hashes.
+      - Use the date the exact binaries were audited and record the validation scope alongside the hashes.
+      - A static audit does not imply that the live generation/export matrix passed.
     accept:
       - The label identifies one immutable set of the three hashes below.
   Build.compatibility_mode:
@@ -20,7 +23,7 @@ records:
     accept:
       - A deliberately wrong hash warns in signatures mode, while a missing or ambiguous signature still aborts.
   Build.hammer_sha256:
-    ini_value: "897CF4150CEE6F754AF9301EAFBA7BC0FC599F4AB2EEF9817BC30F0E2FFB80A7"
+    ini_value: "B34998A67B78AF1AE39CF4174E85547F90CD8D9015DF2314175E350129ABCCF4"
     kind: sha256
     confidence: high
     recover:
@@ -28,7 +31,7 @@ records:
     accept:
       - Rehash twice with Hammer closed and require identical uppercase hexadecimal output.
   Build.navsystem_sha256:
-    ini_value: "147E2A91F995BE24664901B70C714A601A2FF291526EE8AD6E8D0A4E53587D77"
+    ini_value: "025596BD94254749826242F4300946F0D5A878EDC5DB79B2F93E4FC95C70FD32"
     kind: sha256
     confidence: high
     recover:
@@ -36,7 +39,7 @@ records:
     accept:
       - The exact file also passes both NavSystem signature recipes.
   Build.resourcecompiler_sha256:
-    ini_value: "9848E93F1A9A71E0859D46874531AABEBBA640A60B89DE178EA073DC02E33D16"
+    ini_value: "14BEA9C54B59E7638CF15F846DDA8FDBA145E3A242EACC5A9F7EBA0518AFEB7C"
     kind: sha256
     confidence: high
     recover:

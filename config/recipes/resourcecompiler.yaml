@@ -1,24 +1,26 @@
 format_version: 1
 module: resourcecompiler.dll
+audit_date: "2026-11-06"
+steam_build_id: "26445667"
 records:
   ResourceCompilerSignatures.save_nav_mesh_to_buffer_pattern:
     ini_value: "48 89 5C 24 ?? 48 89 74 24 ?? 55 57 41 54 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? B8 80 12 00 00"
     kind: function_signature
     confidence: high
     anchors:
-      - ASCII diagnostic containing SaveNavMeshToBuffer:
+      - "ASCII diagnostic containing SaveNavMeshToBuffer:"
       - immediate 0xFEEDFACE written to the output buffer
       - NAV version 36 serialization path
     recover:
       - Find the diagnostic and 0xFEEDFACE, then intersect their xref call trees to identify CNavMesh::SaveNavMeshToBuffer.
-      - Confirm the function constructs/writes a CUtlBuffer and serializes the preview CNavMesh.
+      - Confirm RCX is CNavMesh and RDX is an already constructed CUtlBuffer; the function writes magic/version and serializes the mesh.
       - Copy the prologue bytes; wildcard stack displacements and every relocation-dependent operand.
       - Extend through the fixed stack-allocation immediate until exactly one executable-section match remains.
     current_evidence:
-      - IDA name CNavMesh_SaveNavMeshToBuffer_v36 at image VA 0x181856170 in the 2026-08-20 database.
+      - Writer RVA 0x18D3FF0 writes 0xFEEDFACE then 0x24 (version 36) in build 26445667, image base 0x180000000.
       - Function size observed as 0x5CA; address is evidence only and is never stored in the profile.
     accept:
-      - Exactly one executable-section match in the current and previous verified resourcecompiler.dll.
+      - Exactly one executable-section match in the current file; retain prior-build compatibility only where independently tested.
       - A generated file begins with NAV magic 0xFEEDFACE and version 36 and parses in current Source 2 Viewer.
   ResourceCompilerSignatures.save_nav_mesh_to_buffer_address_mode:
     ini_value: "match"

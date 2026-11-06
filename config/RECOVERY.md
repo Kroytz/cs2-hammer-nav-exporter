@@ -2,6 +2,8 @@
 
 [中文说明](RECOVERY_ZH.md)
 
+Latest audit and its actual verification scope: [2026-11-06](updates/2026-11-06.md).
+
 The files under `recipes/` are the audit trail for `cs2-build.ini`. Each YAML
 record is keyed by the exact `Section.key` name and contains the recorded value,
 the anchor used to rediscover it, the recovery procedure, accepted evidence, and
@@ -80,8 +82,8 @@ offset without rerunning all preview validations.
 4. Update `cs2-build.ini` only after the recipe is complete.
 5. Run CTest. `config_recipe_coverage` must report the same number of INI keys and
    recipes; runtime-config and signature tests must also pass.
-6. Complete the full validation matrix in `config/README.md` before recording new
-   module hashes as verified.
+6. Record the audit scope with new module hashes. Complete the full validation
+   matrix in `config/README.md` before describing them as runtime-verified.
 
 ## Recipe index
 
@@ -94,7 +96,8 @@ offset without rerunning all preview validations.
 | `recipes/qt.yaml` | 3 | Qt object traversal and QListData invariants |
 | `recipes/preview.yaml` | 19 | live header/area/mesh/connection graph invariants |
 
-Confidence is intentionally scoped: `high` means the current value has
-independent semantic evidence and live validation; `medium` means it is a stable
-container-layout inference backed by runtime invariants. No recipe authorizes a
+Confidence describes the strength of the layout/semantic evidence, not which
+tests have been run. Read the dated audit record for completed versus pending
+live validation; recipe `accept` clauses are acceptance criteria, not pass logs.
+No recipe authorizes a
 hash mismatch by itself—the native fail-closed checks remain authoritative.

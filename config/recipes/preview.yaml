@@ -1,9 +1,15 @@
 format_version: 1
 module: hammer.dll live Nav Preview objects
+audit_date: "2026-11-06"
+steam_build_id: "26445667"
+validation_scope: "Static layout evidence and synthetic extraction, not live preview generation."
+static_anchors:
+  - "CNavArea RTTI: Hammer vtable RVA 0x1A0E218 slot +0x40 points to serializer 0x12522E0; resourcecompiler vtable 0x263A478 points to 0x18D2B50."
+  - "CNavPoly RTTI: Hammer vtable RVA 0x1A0DF48 slot +8 points to update 0x123AC30; its first call computes centroid at 0x123A280."
 shared_recovery:
   header:
     - Generate the deterministic 129-area preview and search committed writable memory for aligned uint32 value 129.
-    - For each occurrence, test the preceding aligned qword as an object vtable and nearby qwords as an area-pointer array.
+    - Establish the CNavMesh base from the writer's this pointer or corroborating code; test nearby qwords as the area-pointer array. A count match alone cannot prove the base.
     - Repeat with a second map whose area count differs; retain only the object shape that moves with preview generation.
   area:
     - Treat the header array as an array of 64-bit area pointers and compare at least 16 evenly spaced areas.
@@ -18,7 +24,7 @@ records:
     kind: struct_offset
     confidence: high
     recover:
-      - Apply shared_recovery.header; subtract the candidate object's vtable-bearing base from the aligned UI area-count address.
+      - Apply shared_recovery.header; subtract the code-established CNavMesh base from the aligned UI area-count address.
     accept:
       - uint32 at header+8 equals the UI count on both maps and changes after regenerating a different preview.
   Preview.header_area_array_offset:
@@ -39,12 +45,15 @@ records:
     accept:
       - Values are -1 or bounded indices; every non-negative value yields a 3- or 4-vertex polygon containing/near the area center.
   Preview.area_center_offset:
-    ini_value: "24"
+    ini_value: "12"
     kind: struct_offset
     confidence: high
     recover:
-      - Search sampled areas for three consecutive finite floats that fall inside the selected polygon's XY bounds and plausible Z range.
-      - Regenerate after moving/changing geometry and confirm the same member moves with the area.
+      - Follow the CNavPoly update vtable method into its triangle-area-weighted centroid computation, then identify the three output floats.
+      - Distinguish centroid +0x0C from normal +0x18 using a polygon away from the origin; both fields can contain finite floats.
+    current_evidence:
+      - Hammer centroid function RVA 0x123A280 accumulates at +0x0C/+0x10/+0x14 and divides by total area at 0x123A684..0x123A69D.
+      - Resourcecompiler counterpart RVA 0x18E6630 uses the same offsets. Normal functions are Hammer 0x123A900 and resourcecompiler 0x18E6CB0.
     accept:
       - Vec3 values are finite world coordinates on both maps and correlate with the corresponding polygon vertices.
   Preview.area_flags_offset:
@@ -52,8 +61,10 @@ records:
     kind: struct_offset
     confidence: medium
     recover:
-      - Compare otherwise similar areas before and after applying one known nav markup/attribute and locate the stable 32-bit bitfield that changes.
+      - Compare otherwise similar areas before and after applying one known nav markup/attribute and locate the stable 64-bit bitfield that changes.
       - Confirm the same field is copied by the preview-to-nav serialization path in IDA.
+    current_evidence:
+      - Hammer serializer RVA 0x1252305 reads qword [area+0x40]; the exported JSON preserves all 64 bits, while the official writer masks serializable bits.
     accept:
       - Unchanged areas keep identical values; marked areas change only expected bits; output agrees with Source 2 Viewer where exposed.
   Preview.area_mesh_offset:
@@ -73,13 +84,17 @@ records:
     accept:
       - Equality holds for every area, not only the sample; regenerated previews restart at zero and remain contiguous.
   Preview.area_connections_offset:
-    ini_value: "144"
+    ini_value: "112"
     kind: struct_offset
     confidence: high
     recover:
-      - Scan the area tail for a run of edge-slot qwords where each non-null pointer is a connection list whose records target members of the same area array.
+      - Follow the CNavArea serializer's per-edge loop and confirm its list base against the connection validator's outgoing/incoming diagnostics.
+      - Use outgoing +0x70, not incoming +0x90. Incoming one-way backreferences also point into the area set, so membership checks cannot distinguish direction.
+    current_evidence:
+      - Hammer serializer RVA 0x12524B0 and resourcecompiler 0x18D2D20 compute area+0x70.
+      - Resourcecompiler validator 0x18DFBD0 pairs +0x70 with multiple outgoing connections and +0x90 with multiple incoming connections.
     accept:
-      - Targets are internal to the area set, edge numbers are bounded, and most ordinary adjacent polygons produce reciprocal links.
+      - Targets are internal to the area set and edge numbers are bounded; a one-way source-to-target fixture must not export the target's incoming backreference as a reverse outgoing link.
   Preview.area_connection_slot_stride:
     ini_value: "8"
     kind: array_stride
@@ -87,7 +102,7 @@ records:
     recover:
       - Measure the byte distance between successive per-edge connection-list pointer loads in the area consumer loop.
     accept:
-      - Four successive slots at area+144+edge*8 cover the polygon edges without overlapping pointer storage.
+      - Four successive slots at area+112+edge*8 cover the polygon edges without overlapping pointer storage.
   Preview.mesh_vertex_array_offset:
     ini_value: "40"
     kind: struct_offset

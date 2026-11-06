@@ -8,7 +8,11 @@ $recipeRoot = Join-Path $RepositoryRoot 'config\recipes'
 
 $iniValues = @{}
 $section = $null
-foreach ($line in Get-Content -LiteralPath $iniPath) {
+$iniText = Get-Content -LiteralPath $iniPath -Raw
+if ([string]::IsNullOrWhiteSpace($iniText) -or $iniText.IndexOf([char]0) -ge 0) {
+    throw "INI profile is empty or contains NUL bytes: $iniPath"
+}
+foreach ($line in ($iniText -split '\r?\n')) {
     $trimmed = $line.Trim()
     if ($trimmed -match '^\[([^]]+)\]$') {
         $section = $Matches[1]
@@ -20,11 +24,19 @@ foreach ($line in Get-Content -LiteralPath $iniPath) {
     if ($iniValues.ContainsKey($qualifiedKey)) { throw "Duplicate INI key: $qualifiedKey" }
     $iniValues[$qualifiedKey] = $Matches[2].Trim()
 }
+if ($iniValues.Count -eq 0) { throw "INI profile contains no keys: $iniPath" }
 
 $recipeValues = @{}
-foreach ($file in Get-ChildItem -LiteralPath $recipeRoot -Filter '*.yaml' -File) {
+$recipeFiles = @(Get-ChildItem -LiteralPath $recipeRoot -Filter '*.yaml' -File)
+if ($recipeFiles.Count -eq 0) { throw "No recipe files found: $recipeRoot" }
+foreach ($file in $recipeFiles) {
+    $recipeText = Get-Content -LiteralPath $file.FullName -Raw
+    if ([string]::IsNullOrWhiteSpace($recipeText) -or $recipeText.IndexOf([char]0) -ge 0) {
+        throw "Recipe file is empty or contains NUL bytes: $($file.FullName)"
+    }
+    $previousRecipeCount = $recipeValues.Count
     $currentKey = $null
-    foreach ($line in Get-Content -LiteralPath $file.FullName) {
+    foreach ($line in ($recipeText -split '\r?\n')) {
         if ($line -match '^  ([A-Za-z0-9_]+\.[A-Za-z0-9_]+):\s*$') {
             $currentKey = $Matches[1]
             if ($recipeValues.ContainsKey($currentKey)) {
@@ -36,6 +48,9 @@ foreach ($file in Get-ChildItem -LiteralPath $recipeRoot -Filter '*.yaml' -File)
         if ($currentKey -and $line -match '^    ini_value:\s*"([^"]*)"\s*$') {
             $recipeValues[$currentKey] = $Matches[1]
         }
+    }
+    if ($recipeValues.Count -eq $previousRecipeCount) {
+        throw "Recipe file contains no records: $($file.FullName)"
     }
 }
 

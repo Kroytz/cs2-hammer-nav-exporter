@@ -1,17 +1,22 @@
 # Updating the CS2 runtime profile
 
+Current profile: **CS2 build 26445667, audited 2026-11-06**. The exact installed
+binaries were checked statically and the offline tests pass. Live Hammer
+generation/export is still pending; see [the audit record](updates/2026-11-06.md).
+
 Every key in `cs2-build.ini` has a machine-checkable, per-key recovery record in
 `recipes/*.yaml`. Start with [RECOVERY.md](RECOVERY.md) for the repeatable IDA
 and live-process workflow ([中文](RECOVERY_ZH.md)). The `config_recipe_coverage` test rejects missing,
 extra, duplicate, or stale recipe values.
 
-`cs2-build.ini` contains the verified module hashes, runtime signatures, and
+`cs2-build.ini` contains the audited module hashes, runtime signatures, and
 object/preview layout offsets. The native binaries
 load this data at runtime; ordinary profile changes do not require recompilation.
 
 The default `compatibility_mode=signatures` policy behaves as follows:
 
-- exact hashes are the highest-confidence, fully verified path;
+- exact hashes identify the audited binaries; the audit record defines which
+  static and live checks have actually passed;
 - hash mismatches produce a warning rather than an automatic bypass;
 - every required signature must resolve exactly once in an executable PE
   section;
@@ -24,12 +29,13 @@ Set `compatibility_mode=strict` when a deployment must reject every unknown hash
 disable native signature or layout validation.
 
 Never replace a signature with a short guessed byte sequence. Keep the previous
-profile until the new build passes both a small synthetic map and a real map.
+profile in Git, record pending live checks explicitly, and do not label a static
+update as fully runtime-verified until both a small map and a real map pass.
 
 ## 1. Record the binaries
 
-Hash these exact files and update `[Build]` after completing the validation
-matrix:
+Hash these exact files and record both the results and the completed portion of
+the validation matrix when updating `[Build]`:
 
 ```powershell
 Get-FileHash -Algorithm SHA256 `
@@ -59,18 +65,20 @@ writable boolean and must be restored after both success and failure.
 ## 3. NavSystem ConVar signatures
 
 Find `nav_gen_island_removal` and `nav_gen_island_removal_all_hulls`, follow each
-registration/use xref, and confirm the standard Source 2 ConVar accessor shape:
+registration/use xref, and confirm the actual ConVar value access in that build:
 
 1. the thunk registers the exact name string;
-2. the use site attempts the accessor and then loads the adjacent live pointer;
+2. the use site loads the adjacent live instance pointer (build 26445667 reads
+   the value directly at instance + `0x58`);
 3. the signature begins at `mov rax,[rip+disp32]` for that live-pointer load;
-4. the resolved pointer exposes a writable boolean at `convar_value_offset`
-   (currently `0x58`) or at the fallback pointee byte.
+4. the referenced instance field matches `convar_value_offset` (currently
+   `0x58`); finding a readable boolean at another address is insufficient.
 
 `*_address_mode=rip_relative32`, `*_displacement_offset=3`, and
 `*_instruction_end_offset=7` describe that instruction encoding. Patterns must
 include enough following control-flow bytes to distinguish the two ConVars and
-must produce one match in both the previous and candidate binaries.
+must produce one match in the candidate binary. Recheck older builds only if
+the updated profile is intended to support them; compatibility is not implied.
 
 `HammerNavUiProbe --convars` reads the remote module and resolves the same
 signatures without changing the ConVars.
@@ -132,5 +140,5 @@ After updating a profile or signature scanner:
    hash and confirm the wrapper warns while native signatures still resolve; then
    corrupt or duplicate a test signature and confirm execution fails closed.
 
-Only after the matrix passes should the new hashes become the recorded verified
-profile.
+Until the matrix passes, the hashes identify a statically audited profile with
+live validation pending, not a fully runtime-verified profile.

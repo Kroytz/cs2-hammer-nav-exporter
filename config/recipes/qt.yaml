@@ -1,5 +1,7 @@
 format_version: 1
 module: Qt5Core/Qt5Widgets container ABI
+audit_date: "2026-11-06"
+qt_version: "5.15.2.0"
 records:
   Qt.list_begin_offset:
     ini_value: "8"
@@ -9,8 +11,10 @@ records:
     recover:
       - Break after either Qt API returns a QList of pointers and follow the list's shared-data pointer.
       - Identify the first signed 32-bit index used to address the returned pointer array.
+    current_evidence:
+      - Qt5Core exported QListData::begin RVA 0x9D40 reads int32 [data+8] and returns data+(begin+2)*8.
     accept:
-      - begin is non-negative, begin is not greater than end, and data+begin*8 addresses the first expected QObject pointer.
+      - begin is non-negative, begin is not greater than end, and data+16+begin*8 addresses the first expected QObject pointer.
   Qt.list_end_offset:
     ini_value: "12"
     kind: container_offset
@@ -18,6 +22,8 @@ records:
     anchors: [QApplication::topLevelWidgets, QObject::children, QListData]
     recover:
       - In the same iterator loop, identify the signed 32-bit exclusive-end index compared against begin/current.
+    current_evidence:
+      - Qt5Core exported QListData::end RVA 0xA1A0 reads int32 [data+0x0C] and returns data+(end+2)*8.
     accept:
       - end-begin equals the observed QObject count, is bounded, and every traversed entry is readable.
   Qt.list_data_offset:
@@ -27,5 +33,7 @@ records:
     anchors: [QApplication::topLevelWidgets, QObject::children, QListData]
     recover:
       - Trace the base used for pointer entries after begin/end are read; record the byte offset from the QList shared-data header to entry zero.
+    current_evidence:
+      - begin/end and QListData::at RVA 0x9D10 use the same two-pointer-width header, yielding an element base of data+16.
     accept:
       - Entries at data+16+(begin+i)*8 reproduce the same widgets/children returned by Qt, including the Navigation and Nav Preview controls.

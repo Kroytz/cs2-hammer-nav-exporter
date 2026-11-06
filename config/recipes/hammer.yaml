@@ -1,5 +1,8 @@
 format_version: 1
 module: hammer.dll
+audit_date: "2026-11-06"
+steam_build_id: "26445667"
+object_chain: "tool=*(ui+0x60); document=*(tool+0xF0); owner=*(document+0x138); state=owner+0x10; target=*(state+0x88); flag=byte(state+0xA5A)"
 records:
   Hammer.tool_document_offset:
     ini_value: "240"
@@ -11,7 +14,7 @@ records:
       - Follow xrefs to the nav-polyclip Activate, Deactivate, and target-mesh resolver functions.
       - Identify the first qword load from the tool object that yields the current document.
     current_evidence:
-      - mov rax,[rcx+0F0h] or equivalent appears independently in Activate, Deactivate, and target-mesh resolution.
+      - Activate RVA 0x343298 and resolver RVA 0x344B27 load [tool+0xF0] in build 26445667.
     accept:
       - The qword is null or a readable document object and all later owner/state checks pass.
   Hammer.ui_tool_offset:
@@ -23,7 +26,7 @@ records:
     recover:
       - Find the UI constructor from RTTI/vtable xrefs and identify where its CToolNavMeshPolyclip argument is stored in the UI object.
     current_evidence:
-      - Constructor near image VA 0x180275D50 contains mov [rbx+60h],r14, with r14 traced to the tool argument.
+      - Constructor RVA 0x2926D0 stores the RDX tool argument via r14 into [rbx+0x60] at RVA 0x29274F.
     accept:
       - The recovered pointer leads through tool_document_offset to the same document used by Activate.
   Hammer.document_owner_offset:
@@ -35,7 +38,7 @@ records:
     recover:
       - After loading the current document at tool+0xF0, find the repeated qword load that yields the document owner/controller.
     current_evidence:
-      - mov reg,[document+138h] appears in all three independent paths.
+      - Activate RVA 0x3432A7 and resolver RVA 0x344B3E load [document+0x138].
     accept:
       - owner+document_state_offset is readable and owner navigation-state accesses are consistent across paths.
   Hammer.document_state_offset:
@@ -47,7 +50,7 @@ records:
     recover:
       - Trace the address passed as the current document state after loading document+document_owner_offset.
     current_evidence:
-      - lea reg,[owner+10h] in the Deactivate/target-resolution chain.
+      - Resolver RVA 0x344B4A computes lea rax,[owner+0x10]; Activate and Deactivate use the same embedded-state address.
     accept:
       - The derived state address remains readable for the active document and changes with document lifecycle, not UI widget lifecycle.
   Hammer.document_target_mesh_offset:
@@ -57,11 +60,11 @@ records:
     confidence: high
     anchors: [nav-polyclip target-mesh resolver]
     recover:
-      - In the resolver, follow the branch guarded by document_nav_editing_flag_offset and identify the qword returned/used as the target nav mesh.
+      - In the resolver, trace state=owner+document_state_offset, then identify the qword used as the target Hammer mesh alongside the state nav-editing flag.
     current_evidence:
-      - mov rdi,[document+88h] in the resolver near image VA 0x180323DA0.
+      - RVA 0x344B64 loads [state+0x88] in resolver 0x344AF0; the base is embedded state, not document.
     accept:
-      - The pointer is non-null only when a preview target exists and passes the preview header/mesh invariants.
+      - The pointer identifies the target Hammer map mesh; it is not itself the generated CNavMesh preview header.
   Hammer.document_nav_editing_flag_offset:
     ini_value: "2650"
     display_value: "0xA5A"
@@ -70,10 +73,10 @@ records:
     anchors: [nav-polyclip Activate, nav-polyclip Deactivate, target-mesh resolver]
     recover:
       - Find the byte set to one on Activate, cleared on Deactivate, and tested before target-mesh access.
-      - Require all three sites to use the same owner/document-derived base and byte displacement.
+      - Require all three sites to use state=owner+document_state_offset as their base and the same byte displacement.
     current_evidence:
-      - Activate near 0x180322560 writes byte ptr [rbx+0A5Ah],1.
-      - Deactivate near 0x180322CE0 writes byte ptr [rbx+0A5Ah],0.
-      - Resolver near 0x180323DA0 tests byte ptr [rdx+0A5Ah].
+      - Activate RVA 0x343380 writes byte [state+0xA5A],1.
+      - Deactivate RVA 0x3439E0 writes byte [state+0xA5A],0.
+      - Resolver RVA 0x344B5B reads byte [state+0xA5A].
     accept:
       - Value is a writable boolean and the exporter restores its original byte on success and failure.

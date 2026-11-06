@@ -1,5 +1,7 @@
 format_version: 1
 module: navsystem.dll
+audit_date: "2026-11-06"
+steam_build_id: "26445667"
 records:
   NavSystem.convar_value_offset:
     ini_value: "0x58"
@@ -8,21 +10,24 @@ records:
     anchors: [Source 2 ConVar registration thunk, both configured ConVar use sites]
     recover:
       - Find each exact ConVar name, follow its registration thunk, and identify the live ConVar instance used after registration.
-      - In the accessor/use path, trace the byte read as the boolean value from the live instance; do not use the registrar object at live_pointer-8.
+      - Trace the direct byte compare at the use site back to the instance loaded from the live-pointer global; do not use the registrar at live_pointer-8.
+    current_evidence:
+      - RVAs 0x218ED and 0x218FA compare byte [rax+0x58]; independent reads at 0x24DAB and 0x24EDD load byte [rcx+0x58].
     accept:
-      - Both ConVars expose a readable/writable boolean at instance+0x58, or the runtime's documented fallback pointee byte.
+      - Both ConVars expose the boolean at instance+0x58; a readable 0/1 byte elsewhere is not semantic evidence.
       - Toggling and restoring it changes KeepAllIslands behavior and leaves the original value intact.
   NavSystemSignatures.island_removal_pattern:
-    ini_value: "48 8B 05 ?? ?? ?? ?? 48 8B 40 08 44 38 38 75 26"
+    ini_value: "48 8B 05 ?? ?? ?? ?? 44 38 78 58 75 0D"
     kind: global_signature
     confidence: high
-    anchors: [ASCII nav_gen_island_removal, NavGenRunSpaceBuild]
+    anchors: [ASCII nav_gen_island_removal, ASCII no walkable seeds present]
     recover:
-      - Find the exact name and follow registration and use xrefs into NavGenRunSpaceBuild.
-      - Select the fallback live-pointer load immediately followed by pointer+8 dereference, boolean compare, and the island-removal conditional branch.
+      - Find the exact name and follow its registration thunk to the registrar; follow the adjacent live-pointer global use xrefs into the no-walkable-seeds check.
+      - Select the live-pointer load immediately followed by cmp byte [rax+0x58],r15b and the island-removal conditional branch.
       - Wildcard only the RIP displacement and retain the distinguishing jne displacement bytes.
     current_evidence:
-      - Unique match resolves to module RVA 0x1319C0 in the 2026-08-20 build.
+      - String RVA 0xFD530 is registered by thunk 0x1E20 with registrar 0x134BA8; live-pointer global is 0x134BB0.
+      - Match RVA 0x218E6 in function 0x217B0 resolves to global RVA 0x134BB0 in build 26445667.
     accept:
       - One executable-section match; decoded target is inside navsystem.dll and yields the live ConVar pointer.
   NavSystemSignatures.island_removal_address_mode:
@@ -62,16 +67,17 @@ records:
     accept:
       - Adding zero resolves the pointer whose instance passes the +0x58 boolean validation.
   NavSystemSignatures.island_removal_all_hulls_pattern:
-    ini_value: "48 8B 05 ?? ?? ?? ?? 48 8B 40 08 44 38 38 74 12"
+    ini_value: "48 8B 05 ?? ?? ?? ?? 44 38 78 58 74 12"
     kind: global_signature
     confidence: high
-    anchors: [ASCII nav_gen_island_removal_all_hulls, CNavGenPolyProcessor::RunPolyClipPipeline]
+    anchors: [ASCII nav_gen_island_removal_all_hulls, ASCII no walkable seeds present]
     recover:
-      - Find the exact name and follow registration and use xrefs into the polyclip pipeline.
-      - Select the fallback live-pointer load followed by pointer+8 dereference, boolean compare, and the all-hulls conditional branch.
+      - Find the exact name and follow its registration thunk to the registrar; follow the adjacent live-pointer global use xrefs into the no-walkable-seeds check.
+      - Select the live-pointer load followed by cmp byte [rax+0x58],r15b and the all-hulls conditional branch.
       - Wildcard only the RIP displacement and retain the distinguishing je displacement bytes.
     current_evidence:
-      - Unique match resolves to module RVA 0x131900 in the 2026-08-20 build.
+      - String RVA 0xFD548 is registered by thunk 0x1ED0 with registrar 0x134AE8; live-pointer global is 0x134AF0.
+      - Match RVA 0x218F3 in function 0x217B0 resolves to global RVA 0x134AF0 in build 26445667.
     accept:
       - One executable-section match; decoded target is inside navsystem.dll and yields the second live ConVar pointer.
   NavSystemSignatures.island_removal_all_hulls_address_mode:
